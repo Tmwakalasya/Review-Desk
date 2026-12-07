@@ -187,8 +187,8 @@ final class OnboardingModel {
 
     func composeTutorialComment() {
         guard let model = tutorial else { return }
-        model.startComment(path: "src/pagination.js", line: 2, side: .new)
-        model.draft?.text = "Page 1 should start at item 0. Subtract 1 from the page before multiplying."
+        model.startComment(path: "src/pagination.js", line: 2, side: .new,
+                           text: "Page 1 should start at item 0. Subtract 1 from the page before multiplying.")
     }
 
     func showRevision() {

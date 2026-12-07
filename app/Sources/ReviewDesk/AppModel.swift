@@ -113,7 +113,7 @@ final class AppModel {
             return FileContext(
                 path: path, previousPath: file?.previousPath, change: file?.change,
                 interdiffKind: change.kind, backToBase: change.backToBase, patch: change.patch,
-                notice: change.kind == .unreadable ? "Changed, but binary or too large to compare." : nil,
+                notice: change.kind == .unreadable ? "Content unavailable; changes cannot be ruled out." : (change.patch == nil ? "File metadata or path changed; no textual changes." : nil),
                 viewed: file?.viewed ?? false, comments: comments,
                 earlierComments: earlierComments.filter { $0.path == path },
                 canCommentNew: canComment && file?.after != nil, canCommentOld: false,
@@ -156,16 +156,22 @@ final class AppModel {
     }
 
     func poll() {
-        let before = reviews.first { $0.id == selectedReviewID }?.updatedAt
         refreshList()
-        guard let id = selectedReviewID else { return }
-        if reviews.first(where: { $0.id == id })?.updatedAt != before {
-            reload(keepPosition: true)
-        }
+        // Timestamps have second precision, and viewed changes do not bump them.
+        // Always refresh the selected detail, also retrying previous read failures.
+        if selectedReviewID != nil { reload(keepPosition: true) }
+    }
+
+    /// Navigation and decisions must never silently discard or retarget text.
+    private func protectDraft() -> Bool {
+        guard let draft, !draft.text.isEmpty else { return false }
+        show("Add or cancel your comment before leaving its context.")
+        return true
     }
 
     func select(review id: Int64?) {
         guard id != selectedReviewID else { return }
+        guard !protectDraft() else { return }
         selectedReviewID = id
         review = nil
         round = nil
@@ -179,6 +185,9 @@ final class AppModel {
 
     func reload(keepPosition: Bool) {
         guard let id = selectedReviewID else { return }
+        if !keepPosition && protectDraft() { return }
+        let previousReview = review, previousRound = selectedRound
+        let previousMode = onlySinceLastRound
         do {
             let fresh: Review = try call(["op": "review", "id": id])
             let previousLatest = review?.latestNumber
@@ -199,15 +208,19 @@ final class AppModel {
             }
             try loadRound(keepFile: keepPosition && !newRound ? selectedFile : nil)
         } catch {
+            review = previousReview; selectedRound = previousRound
+            onlySinceLastRound = previousMode
             show(error)
         }
     }
 
     private func loadRound(keepFile: String?) throws {
         guard let id = selectedReviewID, let number = selectedRound else { return }
-        round = try call(["op": "round", "id": id, "number": number])
-        interdiff = number > 1 ? try call(["op": "interdiff", "id": id, "number": number]) : nil
-        earlierComments = number > 1 ? try call(["op": "round", "id": id, "number": number - 1], as: Round.self).comments : []
+        let freshRound: Round = try call(["op": "round", "id": id, "number": number])
+        let freshInterdiff: Interdiff? = number > 1 ? try call(["op": "interdiff", "id": id, "number": number]) : nil
+        let freshComments = number > 1 ? try call(["op": "round", "id": id, "number": number - 1], as: Round.self).comments : []
+        // Publish together only after every read succeeds.
+        round = freshRound; interdiff = freshInterdiff; earlierComments = freshComments
         if interdiff == nil { onlySinceLastRound = false }
         let paths = visiblePaths
         selectedFile = keepFile.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
@@ -217,12 +230,18 @@ final class AppModel {
 
     func choose(round number: Int64) {
         guard number != selectedRound else { return }
+        guard !protectDraft() else { return }
+        let previousRound = selectedRound
         selectedRound = number
-        draft = nil
-        do { try loadRound(keepFile: selectedFile) } catch { show(error) }
+        do {
+            try loadRound(keepFile: selectedFile)
+            draft = nil
+        } catch { selectedRound = previousRound; show(error) }
     }
 
     func setOnlySinceLastRound(_ on: Bool) {
+        guard on != onlySinceLastRound else { return }
+        guard !protectDraft() else { return }
         onlySinceLastRound = on && interdiff != nil
         let paths = visiblePaths
         if !(selectedFile.map(paths.contains) ?? false) { selectedFile = paths.first }
@@ -230,7 +249,10 @@ final class AppModel {
 
     func selectFile(_ path: String) {
         guard path != selectedFile else { return }
-        if draft?.path != nil { draft = nil }
+        if draft?.path != nil {
+            guard !protectDraft() else { return }
+            draft = nil
+        }
         selectedFile = path
     }
 
@@ -261,10 +283,11 @@ final class AppModel {
         if let selectedFile { toggleViewed(selectedFile) }
     }
 
-    func startComment(path: String?, line: Int64? = nil, side: Side? = nil) {
+    func startComment(path: String?, line: Int64? = nil, side: Side? = nil, text: String = "") {
         guard canComment else { return }
         guard let number = round?.info.number else { return }
-        draft = Draft(round: number, path: path, line: line, side: side)
+        guard !protectDraft() else { return }
+        draft = Draft(round: number, path: path, line: line, side: side, text: text)
     }
 
     func submitDraft() {
@@ -300,6 +323,7 @@ final class AppModel {
     func decide(_ verdict: Verdict) {
         guard let id = selectedReviewID, canDecide else { return }
         guard verdict != .approved || canApprove else { return }
+        guard !protectDraft() else { return }
         do {
             let _: VerdictRecorded = try call(
                 ["op": "verdict", "id": id, "round": shownRound, "verdict": verdict.rawValue])
