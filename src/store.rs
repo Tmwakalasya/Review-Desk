@@ -23,7 +23,12 @@ pub const SCHEMA_VERSION: i64 = 1 + MIGRATIONS.len() as i64;
 /// migration that has shipped: people's databases were built from them.
 /// Each migration runs inside the upgrade transaction with foreign keys on, so
 /// prefer `ALTER TABLE … ADD COLUMN` and new tables to rebuilding a table.
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    // 2 (0.6): the agent session that submitted each round, from
+    // `REVIEW_DESK_SESSION`, so a Claude Code Stop hook can hold that session
+    // until its review is decided.
+    "ALTER TABLE rounds ADD COLUMN session TEXT;",
+];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
 const SCHEMA: &str = "
@@ -165,6 +170,8 @@ pub struct NewReview<'a> {
     pub look_for: &'a [String],
     pub agent: Option<&'a str>,
     pub summary: Option<&'a str>,
+    /// The agent session submitting it (`REVIEW_DESK_SESSION`), if known.
+    pub session: Option<&'a str>,
 }
 
 pub struct NewComment<'a> {
@@ -383,7 +390,7 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
-        insert_round(&tx, id, 1, new.summary, snapshot, now)?;
+        insert_round(&tx, id, 1, new.summary, new.session, snapshot, now)?;
         tx.commit()?;
         Ok(id)
     }
@@ -393,6 +400,7 @@ impl Store {
         &mut self,
         review_id: i64,
         summary: Option<&str>,
+        session: Option<&str>,
         snapshot: &Snapshot,
     ) -> Result<i64> {
         let now = now()?;
@@ -418,7 +426,7 @@ impl Store {
             .into());
         }
         let number = review.latest()?.number + 1;
-        insert_round(&tx, review_id, number, summary, snapshot, now)?;
+        insert_round(&tx, review_id, number, summary, session, snapshot, now)?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(number)
@@ -426,6 +434,28 @@ impl Store {
 
     pub fn review(&self, id: i64) -> Result<Review> {
         load_review(&self.conn, id)
+    }
+
+    /// Open reviews whose latest round `session` submitted: the work that
+    /// session still owes the reviewer, oldest first. A round submitted by a
+    /// later session hands the review over to that session.
+    pub fn waiting_on_session(&self, session: &str) -> Result<Vec<(Review, i64)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT r.id, latest.number
+             FROM reviews r
+             JOIN rounds latest ON latest.review_id = r.id
+              AND latest.number = (SELECT MAX(number) FROM rounds y WHERE y.review_id = r.id)
+             WHERE r.closed_at IS NULL
+               AND latest.session = ?1
+               AND (latest.verdict IS NULL OR latest.verdict = 'changes_requested')
+             ORDER BY r.id",
+        )?;
+        let ids = statement
+            .query_map([session], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+        ids.into_iter()
+            .map(|(id, round)| Ok((load_review(&self.conn, id)?, round)))
+            .collect()
     }
 
     /// Reviews, most recently updated first. Approved and closed reviews are
@@ -769,6 +799,7 @@ fn insert_round(
     review_id: i64,
     number: i64,
     summary: Option<&str>,
+    session: Option<&str>,
     snapshot: &Snapshot,
     now: i64,
 ) -> Result<()> {
@@ -786,6 +817,14 @@ fn insert_round(
         ],
     )?;
     let round_id = conn.last_insert_rowid();
+    // Only written when known, so stores opened at an older schema version
+    // (the migration tests) keep working without the column.
+    if let Some(session) = session {
+        conn.execute(
+            "UPDATE rounds SET session = ?1 WHERE id = ?2",
+            params![session, round_id],
+        )?;
+    }
     let mut statement = conn.prepare(
         "INSERT INTO round_files (round_id, position, path, previous_path, change, patch, notice, before, after)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

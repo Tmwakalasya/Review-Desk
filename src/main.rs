@@ -1,7 +1,7 @@
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
-use review_desk::{AGENT_GUIDE, Result, feedback, git, interdiff, report, snapshot};
+use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, report, snapshot};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -35,8 +35,12 @@ For reviewers
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
-       [--command PATH] [--allow-claude]
-                               Set up agent instructions (permissions are opt-in)
+       [--command PATH] [--allow-claude] [--require-approval]
+                               Set up agent instructions (permissions are opt-in).
+                               --require-approval adds Claude Code hooks that keep
+                               a session from finishing until its review is approved
+  hook session-start | hook stop [--db PATH]
+                               Run by those Claude Code hooks (reads stdin)
   report REPO [--output FILE]  Write a standalone HTML page of a working copy
   db                           Print the database path
 
@@ -103,8 +107,14 @@ fn run() -> Result<u8> {
         "init" => setup(&Args::parse(
             rest,
             &["--repo", "--agent", "--command"],
-            &["--preview", "--json", "--allow-claude"],
+            &[
+                "--preview",
+                "--json",
+                "--allow-claude",
+                "--require-approval",
+            ],
         )?)?,
+        "hook" => run_hook(rest)?,
         "db" => println!("{}", default_path()?.display()),
         "submit" => submit(&Args::parse(
             rest,
@@ -295,7 +305,8 @@ fn submit(args: &Args) -> Result<()> {
             None => review.latest()?.base.clone(),
         };
         let captured = capture(&root, &base)?;
-        let round = Store::open_default()?.add_round(id, summary, &captured)?;
+        let round =
+            Store::open_default()?.add_round(id, summary, session().as_deref(), &captured)?;
         println!(
             "Submitted round {round} of review #{id} · {} files.",
             captured.files.len()
@@ -328,6 +339,7 @@ fn submit(args: &Args) -> Result<()> {
             look_for: &look_for,
             agent: args.one("--agent")?,
             summary,
+            session: session().as_deref(),
         },
         &captured,
     )?;
@@ -340,6 +352,74 @@ fn submit(args: &Args) -> Result<()> {
         feedback::SUGGESTED_WAIT
     );
     Ok(())
+}
+
+/// The agent session submitting, from the SessionStart hook's export.
+fn session() -> Option<String> {
+    hook::session_from_env()
+}
+
+/// `review-desk hook session-start|stop`, run by Claude Code with JSON on
+/// stdin. Always exits 0: a hook problem must never trap the agent or the
+/// person, so errors are reported on stderr and the session goes on.
+fn run_hook(rest: &[String]) -> Result<()> {
+    use std::io::Read;
+    let (event, database) = match rest {
+        [event] if event == "session-start" || event == "stop" => (event.as_str(), None),
+        [event, flag, database] if event == "stop" && flag == "--db" => {
+            (event.as_str(), Some(database.as_str()))
+        }
+        _ => {
+            return Err(
+                "Usage: review-desk hook session-start | hook stop [--db PATH] (run by Claude Code)"
+                    .into(),
+            );
+        }
+    };
+    let mut input = String::new();
+    const MAX_INPUT: u64 = 1 << 20;
+    if let Err(error) = std::io::stdin()
+        .take(MAX_INPUT + 1)
+        .read_to_string(&mut input)
+    {
+        eprintln!("review-desk hook {event}: cannot read input: {error}. Not holding the session.");
+        return Ok(());
+    }
+    if input.len() as u64 > MAX_INPUT {
+        eprintln!("review-desk hook {event}: input exceeds 1 MiB. Not holding the session.");
+        return Ok(());
+    }
+    if event == "session-start" {
+        let env_file = env::var_os("CLAUDE_ENV_FILE").map(PathBuf::from);
+        if let Err(error) = hook::session_start(&input, env_file.as_deref()) {
+            eprintln!("review-desk hook session-start: {error}");
+        }
+        return Ok(());
+    }
+    let path = database.map_or_else(default_path, |database| Ok(PathBuf::from(database)));
+    let result = path.and_then(|path| hook::stop(&input, &path, &hook_command(database)));
+    match result {
+        Ok(Some(block)) => println!("{block}"),
+        Ok(None) => {}
+        Err(error) => eprintln!("review-desk hook stop: {error}. Not holding the session."),
+    }
+    Ok(())
+}
+
+/// How the blocked agent should run review-desk: the executable this hook ran
+/// as, and the database only when setup named one with `--db`. An inherited
+/// `REVIEW_DESK_DB` already reaches the agent's shell, and repeating it would
+/// stop the command matching permission rules such as `Bash(review-desk:*)`.
+fn hook_command(database: Option<&str>) -> String {
+    let invoked = env::args_os().next().map(PathBuf::from);
+    let command = match invoked {
+        Some(path) if path.components().count() > 1 => env::current_exe()
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned(),
+        _ => "review-desk".to_owned(),
+    };
+    review_desk::init::shell_command(&command, database)
 }
 
 fn capture(root: &Path, base: &str) -> Result<snapshot::Snapshot> {
@@ -663,13 +743,15 @@ fn write_report(args: &Args) -> Result<()> {
 
 fn setup(args: &Args) -> Result<()> {
     if !args.positional.is_empty() {
-        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]".into());
+        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json] [--allow-claude] [--require-approval]".into());
     }
-    let plan = review_desk::init::preview(
+    let plan = review_desk::init::preview_with_hooks(
         Path::new(args.one("--repo")?.unwrap_or(".")),
         review_desk::init::Agent::parse(args.one("--agent")?.unwrap_or("both"))?,
         args.one("--command")?.unwrap_or("review-desk"),
         args.has("--allow-claude"),
+        args.has("--require-approval"),
+        None,
     )?;
     if !args.has("--preview") {
         review_desk::init::apply(&plan)?;

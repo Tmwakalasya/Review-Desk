@@ -1,8 +1,9 @@
 //! `review-desk init`: set a repository up for coding agents in one step.
 //!
 //! The one command that writes outside the database, and only these files:
-//! the agent instructions in the repository's `AGENTS.md` / `CLAUDE.md`, and one
-//! permission rule in Claude Code's user settings. Everything else in the
+//! the agent instructions in the repository's `AGENTS.md` / `CLAUDE.md`, and,
+//! when asked, Claude Code's user settings (one permission rule, and the hooks
+//! that hold a session until its review is approved). Everything else in the
 //! repository is left alone, as always.
 use crate::{AGENT_GUIDE, Result, snapshot};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,9 @@ const START: &str =
 const END: &str = "<!-- /review-desk -->";
 /// Lets Claude Code run `review-desk` without asking each time.
 pub const CLAUDE_RULE: &str = "Bash(review-desk:*)";
+/// The Claude Code hook events `--require-approval` installs, and the
+/// `review-desk hook` argument each one runs.
+const HOOKS: [(&str, &str); 2] = [("SessionStart", "session-start"), ("Stop", "stop")];
 const IMPORT: &str = "@AGENTS.md";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +60,10 @@ pub struct Setup {
     pub agent: Agent,
     pub command: String,
     pub allow_claude: bool,
+    /// Claude Code hooks that keep a session from finishing until the review
+    /// it submitted is approved.
+    #[serde(default)]
+    pub require_approval: bool,
     pub database: Option<String>,
 }
 
@@ -103,6 +111,18 @@ pub fn preview_for_database(
     allow_claude: bool,
     database: Option<&str>,
 ) -> Result<Setup> {
+    preview_with_hooks(path, agent, command, allow_claude, false, database)
+}
+
+/// The full preview: `require_approval` also installs the Claude Code hooks.
+pub fn preview_with_hooks(
+    path: &Path,
+    agent: Agent,
+    command: &str,
+    allow_claude: bool,
+    require_approval: bool,
+    database: Option<&str>,
+) -> Result<Setup> {
     let root = snapshot::repository_root(path)?;
     if command != "review-desk"
         && (!Path::new(command).is_absolute() || !Path::new(command).is_file())
@@ -132,14 +152,24 @@ pub fn preview_for_database(
                 .into(),
         );
     }
+    if require_approval && agent == Agent::Codex {
+        return Err(
+            "--require-approval installs Claude Code hooks; choose --agent claude or both".into(),
+        );
+    }
+    if require_approval && cfg!(windows) {
+        return Err("--require-approval is not available on Windows yet".into());
+    }
     let shell_command = setup_command(command, database);
     let guide = AGENT_GUIDE.replace("review-desk ", &format!("{shell_command} "));
     #[cfg(windows)]
     let guide = guide.replace(" \\\n", " `\n");
     let mut files = instruction_files(&root, agent, &guide)?;
-    if allow_claude {
+    if allow_claude || require_approval {
         let settings = claude_settings()?;
-        files.push((settings.clone(), allow_review_desk(&settings)?));
+        let hooks = require_approval.then(|| approval_hooks(command, database));
+        let outcome = claude_settings_update(&settings, allow_claude, hooks.as_ref())?;
+        files.push((settings, outcome));
     }
     let mut steps = Vec::new();
     for (file, outcome) in files {
@@ -185,8 +215,33 @@ pub fn preview_for_database(
         agent,
         command: command.to_owned(),
         allow_claude,
+        require_approval,
         database: database.map(str::to_owned),
     })
+}
+
+/// The Claude Code hook commands for `command`. A database setup names (the
+/// app always names its own) is passed to the Stop hook as `--db`, so the hook
+/// reads it and repeats it in the commands it gives the agent, matching the
+/// instruction files. Without one, the hook and the agent's shell inherit the
+/// same environment from Claude Code and use the same database anyway.
+pub fn approval_hooks(command: &str, database: Option<&str>) -> [(&'static str, String); 2] {
+    let program = setup_command(command, None);
+    HOOKS.map(|(event, argument)| {
+        let db = match database {
+            Some(database) if argument == "stop" => {
+                format!(" --db '{}'", database.replace('\'', "'\"'\"'"))
+            }
+            _ => String::new(),
+        };
+        (event, format!("{program} hook {argument}{db}"))
+    })
+}
+
+/// `command` as a shell command, with the database named when given: the
+/// form the instructions and hooks use.
+pub fn shell_command(command: &str, database: Option<&str>) -> String {
+    setup_command(command, database)
 }
 
 #[cfg(unix)]
@@ -222,11 +277,12 @@ fn setup_command(command: &str, database: Option<&str>) -> String {
 /// Refuse a stale preview before touching any file. Each replacement is atomic;
 /// an I/O failure between files is reported, and rerunning setup resumes safely.
 pub fn apply(expected: &Setup) -> Result<Setup> {
-    let current = preview_for_database(
+    let current = preview_with_hooks(
         Path::new(&expected.repo_root),
         expected.agent,
         &expected.command,
         expected.allow_claude,
+        expected.require_approval,
         expected.database.as_deref(),
     )?;
     if &current != expected {
@@ -391,52 +447,132 @@ fn with_instructions(text: &str, guide: &str) -> Outcome {
     Outcome::new(Action::Updated, detail, Some(updated))
 }
 
-fn allow_review_desk(settings: &Path) -> Result<Outcome> {
-    let mut root = match read(settings)? {
-        None => Value::Object(Map::new()),
-        Some(text) if text.trim().is_empty() => Value::Object(Map::new()),
-        Some(text) => serde_json::from_str(&text).map_err(|error| {
+/// Claude Code's user settings with the permission rule and/or the approval
+/// hooks added. Everything else in the file is kept. Our hooks are found by
+/// their `review-desk ... hook <event>` command, so running setup again (or
+/// after moving the app) updates them instead of adding copies.
+fn claude_settings_update(
+    settings: &Path,
+    allow: bool,
+    hooks: Option<&[(&str, String); 2]>,
+) -> Result<Outcome> {
+    let original = match read(settings)? {
+        None => None,
+        Some(text) if text.trim().is_empty() => None,
+        Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|error| {
             format!(
-                "{} is not valid JSON ({error}). Fix it, or run init without --allow-claude.",
+                "{} is not valid JSON ({error}). Fix it, or run setup without changing Claude Code settings.",
                 settings.display()
             )
-        })?,
+        })?),
     };
     let invalid = || {
         format!(
-            "{} does not have the shape Claude Code uses. Fix it, or run init without --allow-claude.",
+            "{} does not have the shape Claude Code uses. Fix it, or run setup without changing Claude Code settings.",
             settings.display()
         )
     };
-    let created = !settings.exists();
-    let allow = root
-        .as_object_mut()
-        .ok_or_else(invalid)?
-        .entry("permissions")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(invalid)?
-        .entry("allow")
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(invalid)?;
-    if allow.iter().any(|rule| rule.as_str() == Some(CLAUDE_RULE)) {
+    let mut root = original
+        .clone()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let object = root.as_object_mut().ok_or_else(invalid)?;
+    let mut details = Vec::new();
+    if allow {
+        let allow = object
+            .entry("permissions")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .entry("allow")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(invalid)?;
+        if !allow.iter().any(|rule| rule.as_str() == Some(CLAUDE_RULE)) {
+            allow.push(Value::String(CLAUDE_RULE.to_owned()));
+        }
+        details.push("lets Claude Code run review-desk without asking");
+    }
+    if let Some(hooks) = hooks {
+        let all = object
+            .entry("hooks")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(invalid)?;
+        for (event, command) in hooks {
+            let groups = all
+                .entry(*event)
+                .or_insert_with(|| Value::Array(Vec::new()))
+                .as_array_mut()
+                .ok_or_else(invalid)?;
+            let argument = HOOKS
+                .iter()
+                .find(|(name, _)| name == event)
+                .map_or("", |(_, argument)| argument);
+            let ours = |handler: &Value| {
+                handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| {
+                        text.contains("review-desk")
+                            && (text.ends_with(&format!(" hook {argument}"))
+                                || text.contains(&format!(" hook {argument} --db ")))
+                    })
+            };
+            let current = groups.iter().any(|group| {
+                group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|handlers| {
+                        handlers.iter().any(|handler| {
+                            handler.get("command").and_then(Value::as_str) == Some(command.as_str())
+                        })
+                    })
+            });
+            let count = groups
+                .iter()
+                .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+                .flatten()
+                .filter(|handler| ours(handler))
+                .count();
+            if current && count == 1 {
+                continue;
+            }
+            // Drop older copies (another app location, another database),
+            // and groups left empty by that, then add the current command.
+            for group in groups.iter_mut() {
+                if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                    handlers.retain(|handler| !ours(handler));
+                }
+            }
+            groups.retain(|group| {
+                group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_none_or(|handlers| !handlers.is_empty())
+            });
+            groups.push(serde_json::json!({
+                "hooks": [{ "type": "command", "command": command, "timeout": 30 }]
+            }));
+        }
+        details.push("keeps a Claude Code session from finishing until its review is approved");
+    }
+    let detail = details.join("; ");
+    if original.as_ref() == Some(&root) {
         return Ok(Outcome::new(
             Action::Unchanged,
-            "Claude Code may already run review-desk",
+            &format!("already set up: {detail}"),
             None,
         ));
     }
-    allow.push(Value::String(CLAUDE_RULE.to_owned()));
     let mut text = serde_json::to_string_pretty(&root)?;
     text.push('\n');
     Ok(Outcome::new(
-        if created {
-            Action::Created
-        } else {
+        if settings.exists() {
             Action::Updated
+        } else {
+            Action::Created
         },
-        "lets Claude Code run review-desk without asking",
+        &detail,
         Some(text),
     ))
 }

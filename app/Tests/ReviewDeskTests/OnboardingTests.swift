@@ -107,4 +107,68 @@ final class OnboardingTests: XCTestCase {
         transient.project = dir; transient.preview()
         XCTAssertTrue(transient.error?.contains("Move Review Desk.app to Applications") == true)
     }
+
+    func testApprovalSetupPreviewsUserSettingsAndRejectsStaleChanges() throws {
+        let dir = try temporary()
+        defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("Cleanup failed: \(error)") } }
+        _ = try run("/usr/bin/git", ["init", "--quiet", dir.path])
+        let config = dir.appendingPathComponent(".git/claude-config")
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
+        let previousConfig = getenv("CLAUDE_CONFIG_DIR").map { String(cString: $0) }
+        setenv("CLAUDE_CONFIG_DIR", config.path, 1)
+        defer {
+            if let previousConfig { setenv("CLAUDE_CONFIG_DIR", previousConfig, 1) }
+            else { unsetenv("CLAUDE_CONFIG_DIR") }
+        }
+        let settings = config.appendingPathComponent("settings.json")
+        let original = #"{"model":"sonnet","permissions":{"allow":["Bash(git status)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo existing"}]}]}}"#
+        try original.write(to: settings, atomically: true, encoding: .utf8)
+        let db = dir.appendingPathComponent(".git/reviews.db").path
+        let setup = ProjectSetup(command: cli, database: db)
+        setup.project = dir
+        setup.requireApproval = true
+        setup.preview()
+        XCTAssertNil(setup.error)
+        let plan = try XCTUnwrap(setup.plan)
+        XCTAssertTrue(plan.requireApproval)
+        XCTAssertEqual(plan.database, db)
+        XCTAssertTrue(plan.steps.contains { $0.path == settings.path })
+        XCTAssertEqual(try String(contentsOf: settings, encoding: .utf8), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: db))
+
+        // A user's edit after preview must block the entire setup, including
+        // the repository instructions, until they see a new preview.
+        let changed = original.replacingOccurrences(of: "sonnet", with: "opus")
+        try changed.write(to: settings, atomically: true, encoding: .utf8)
+        setup.apply(existingReviews: [])
+        XCTAssertFalse(setup.configured)
+        XCTAssertNil(setup.plan)
+        XCTAssertTrue(setup.error?.contains("changed since the preview") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("CLAUDE.md").path))
+        XCTAssertEqual(try String(contentsOf: settings, encoding: .utf8), changed)
+
+        setup.preview()
+        setup.apply(existingReviews: [])
+        XCTAssertNil(setup.error)
+        XCTAssertTrue(setup.configured)
+        let installed = try Data(contentsOf: settings)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: installed) as? [String: Any])
+        XCTAssertEqual(json["model"] as? String, "opus")
+        XCTAssertEqual((json["permissions"] as? [String: [String]])?["allow"], ["Bash(git status)"])
+        let hooks = try XCTUnwrap(json["hooks"] as? [String: [[String: Any]]])
+        let stop = try XCTUnwrap(hooks["Stop"])
+        XCTAssertEqual(stop.count, 2)
+        let command = try XCTUnwrap((stop[1]["hooks"] as? [[String: Any]])?.first?["command"] as? String)
+        XCTAssertTrue(command.contains("hook stop --db '\(db)'"))
+        XCTAssertEqual(hooks["SessionStart"]?.count, 1)
+        setup.preview()
+        XCTAssertTrue(setup.plan?.steps.allSatisfy { $0.action == "unchanged" } == true)
+
+        setup.agent = .codex
+        XCTAssertFalse(setup.requireApproval)
+        XCTAssertNil(setup.plan)
+        setup.preview()
+        XCTAssertFalse(try XCTUnwrap(setup.plan).steps.contains { $0.path == settings.path })
+        XCTAssertEqual(try Data(contentsOf: settings), installed)
+    }
 }
