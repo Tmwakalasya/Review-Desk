@@ -143,5 +143,4 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
       - name: Compile Tauri application without bundling
-        working-directory: web
-        run: npx tauri build --config ../src-tauri/tauri.conf.json --no-bundle
+        run: npx --prefix web tauri build --config src-tauri/tauri.conf.json --no-bundle
