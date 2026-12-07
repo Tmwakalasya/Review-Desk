@@ -1,6 +1,6 @@
 mod common;
 
-use common::Repository;
+use common::{Repository, configure_unsafe_helpers};
 use review_desk::snapshot::{self, Change};
 use review_desk::store::{NewComment, NewReview, Side, Status, Store, Verdict};
 use std::fs;
@@ -457,16 +457,10 @@ fn snapshot_never_runs_repository_helpers() {
     repo.write(".gitattributes", "*.txt diff=unsafe\n");
     repo.commit();
     repo.write("document.txt", "after\n");
-    repo.git(&[
-        "config",
-        "diff.unsafe.textconv",
-        "sh -c 'touch helper-was-run'",
-    ]);
-    repo.git(&["config", "diff.external", "sh -c 'touch helper-was-run'"]);
-    repo.git(&["config", "core.fsmonitor", "sh -c 'touch helper-was-run'"]);
+    configure_unsafe_helpers(&repo);
     let snap = capture(&repo);
     assert!(snap.files[0].patch.as_deref().unwrap().contains("+after"));
-    assert!(!repo.0.join("helper-was-run").exists());
+    assert!(!repo.0.join(".git/helper-was-run").exists());
 }
 
 #[test]
@@ -520,6 +514,46 @@ fn snapshot_works_before_the_first_commit() {
     assert_eq!(snap.head, None);
     assert_eq!(snap.files[0].change, Change::Added);
     assert!(snap.files[0].patch.as_deref().unwrap().contains("+hello"));
+}
+
+#[test]
+fn snapshot_preserves_crlf_working_content_and_line_coordinates() {
+    let repo = Repository::new();
+    repo.write("lines.txt", "one\ntwo\n");
+    repo.commit();
+    repo.write("lines.txt", "one\r\ntwo changed\r\n");
+    let snap = capture(&repo);
+    let file = &snap.files[0];
+    assert_eq!(file.after.as_deref(), Some("one\r\ntwo changed\r\n"));
+    assert!(file.patch.as_deref().unwrap().contains("+two changed"));
+
+    let db = repo.0.join(".git/crlf-test.db");
+    let id = Store::open(&db)
+        .unwrap()
+        .create_review(
+            &NewReview {
+                title: "CRLF",
+                request: None,
+                look_for: &[],
+                agent: None,
+                summary: None,
+            },
+            &snap,
+        )
+        .unwrap();
+    Store::open(&db).unwrap().round(id, None).unwrap();
+    let mut store = Store::open(&db).unwrap();
+    store
+        .add_comment(
+            id,
+            1,
+            &NewComment {
+                path: Some("lines.txt"),
+                line: Some((2, Side::New)),
+                body: "Check the changed line",
+            },
+        )
+        .unwrap();
 }
 
 #[test]

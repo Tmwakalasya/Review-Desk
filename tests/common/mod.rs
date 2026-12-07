@@ -10,6 +10,10 @@ pub struct Repository(pub PathBuf);
 
 impl Repository {
     pub fn new() -> Self {
+        Self::new_named("")
+    }
+
+    pub fn new_named(name: &str) -> Self {
         // Tests run in parallel threads of one process, and the macOS clock only
         // has microsecond resolution, so a counter keeps every directory unique.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -18,13 +22,14 @@ impl Repository {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "review-desk-test-{}-{nonce}-{}",
+            "review-desk-test-{}-{nonce}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
         let repo = Self(path);
         repo.git(&["init", "--quiet", "--initial-branch=main"]);
+        fs::create_dir(repo.0.join(".review-desk-hooks")).unwrap();
         repo
     }
 
@@ -38,7 +43,7 @@ impl Repository {
             "-c",
             "commit.gpgsign=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            "core.hooksPath=.review-desk-hooks",
         ]);
         command
     }
@@ -72,4 +77,29 @@ impl Drop for Repository {
             );
         }
     }
+}
+
+#[cfg(unix)]
+pub fn configure_unsafe_helpers(repo: &Repository) {
+    repo.git(&[
+        "config",
+        "diff.unsafe.textconv",
+        "sh -c 'touch helper-was-run'",
+    ]);
+    repo.git(&["config", "diff.external", "sh -c 'touch helper-was-run'"]);
+    repo.git(&["config", "core.fsmonitor", "sh -c 'touch helper-was-run'"]);
+}
+
+#[cfg(windows)]
+pub fn configure_unsafe_helpers(repo: &Repository) {
+    let helper = repo.0.join(".git/unsafe-helper.cmd");
+    fs::write(
+        &helper,
+        "@echo off\r\necho helper-was-run>%~dp0helper-was-run\r\n",
+    )
+    .unwrap();
+    let helper = helper.to_str().unwrap();
+    repo.git(&["config", "diff.unsafe.textconv", helper]);
+    repo.git(&["config", "diff.external", helper]);
+    repo.git(&["config", "core.fsmonitor", helper]);
 }

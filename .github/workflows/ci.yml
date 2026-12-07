@@ -26,12 +26,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install the tested Rust toolchain
         run: |
           rustup toolchain install 1.93.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.93.1
+
       - name: Fetch locked dependencies
         run: cargo fetch --locked
+
       - name: Check formatting, lint, and Rust tests
         run: make check
 
@@ -46,17 +49,53 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - name: Install the tested Rust toolchain
         run: |
           rustup toolchain install 1.93.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.93.1
+
       - name: Fetch locked dependencies
         run: cargo fetch --locked
+
       - name: Check formatting, lint, and Rust tests
         run: make check
+
       - name: Test the native app against the Rust core
         run: make check-app
+
       - name: Build the local app bundle
         run: make app
         env:
           CARGO_NET_OFFLINE: 'true'
+
+  windows:
+    name: Rust (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tested Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.93.1
+
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release CLI and library
+        run: cargo build --release --locked --lib --bin review-desk
