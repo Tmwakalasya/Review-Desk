@@ -43,8 +43,27 @@ Other
 Diffs compare a base commit (HEAD when the review starts) with the working tree,
 including untracked files. Once a review has several rounds, reviewer commands
 need --round, so a decision can never land on a round you haven't read.
-Review Desk never commits, stages, or runs project code. Data: REVIEW_DESK_DB, or ~/Library/Application Support/Review Desk/reviews.db
+Review Desk never commits, stages, or runs project code. Data: REVIEW_DESK_DB, or {DATA_PATH}
 ";
+
+fn help() -> String {
+    HELP.replace("{DATA_PATH}", data_path_hint())
+}
+
+#[cfg(target_os = "macos")]
+fn data_path_hint() -> &'static str {
+    "~/Library/Application Support/Review Desk/reviews.db"
+}
+
+#[cfg(target_os = "windows")]
+fn data_path_hint() -> &'static str {
+    "%LOCALAPPDATA%\\Review Desk\\reviews.db"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn data_path_hint() -> &'static str {
+    "$XDG_DATA_HOME/review-desk/reviews.db (or ~/.local/share/review-desk/reviews.db)"
+}
 
 fn main() {
     match run() {
@@ -66,7 +85,7 @@ fn run() -> Result<u8> {
         })
         .collect::<std::result::Result<Vec<String>, String>>()?;
     let Some((command, rest)) = args.split_first() else {
-        print!("{HELP}");
+        print!("{}", help());
         return Ok(0);
     };
     if rest
@@ -74,11 +93,11 @@ fn run() -> Result<u8> {
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "-h" || arg == "--help")
     {
-        print!("{HELP}");
+        print!("{}", help());
         return Ok(0);
     }
     match command.as_str() {
-        "-h" | "--help" | "help" => print!("{HELP}"),
+        "-h" | "--help" | "help" => print!("{}", help()),
         "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
         "guide" => print!("{AGENT_GUIDE}"),
         "init" => setup(&Args::parse(
