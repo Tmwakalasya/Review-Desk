@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Review Desk</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <strong>Review Desk</strong>
+        <span id="subtitle">Loading reviews…</span>
+      </div>
+      <button id="refresh" type="button">Refresh</button>
+    </header>
+    <main class="layout">
+      <aside class="sidebar" aria-label="Reviews">
+        <div id="review-list" class="review-list"></div>
+      </aside>
+      <section id="review-pane" class="review-pane" aria-label="Review details">
+        <div class="empty">Select a review</div>
+      </section>
+      <section id="diff-pane" class="diff-pane" aria-label="Diff">
+        <div class="empty">Select a file</div>
+      </section>
+    </main>
+    <div id="error" class="error" hidden></div>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
