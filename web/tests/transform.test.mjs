@@ -25,6 +25,13 @@ test("parsePatch treats CRLF and LF patches identically", () => {
   assert.deepEqual(parsePatch(patch.replaceAll("\n", "\r\n")), parsePatch(patch));
 });
 
+test("parsePatch preserves an empty context line before the terminal newline", () => {
+  assert.deepEqual(parsePatch("@@ -1,1 +1,1 @@\n \n"), [
+    { kind: "hunk", text: "@@ -1,1 +1,1 @@" },
+    { kind: "context", oldLine: 1, newLine: 1, text: "" },
+  ]);
+});
+
 test("parsePatch handles mixed hunks, non-1 starts, and no-newline notices", () => {
   assert.deepEqual(parsePatch([
     "diff --git a/file b/file",

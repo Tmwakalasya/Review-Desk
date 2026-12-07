@@ -23,7 +23,9 @@ export function parsePatch(patch: string): DiffRow[] {
   let newLine = 0;
   let inHunk = false;
   const rows: DiffRow[] = [];
-  for (const raw of patch.split(/\r?\n/)) {
+  const lines = patch.split(/\r?\n/);
+  for (const [index, raw] of lines.entries()) {
+    if (index === lines.length - 1 && raw === "" && patch.endsWith("\n")) continue;
     if (raw.startsWith("@@ ")) {
       const match = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
       if (match) {
