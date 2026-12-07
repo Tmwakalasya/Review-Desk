@@ -169,7 +169,13 @@ fn bundled_cli_path_is_quoted_and_only_the_selected_agent_file_is_changed() {
     let plan = init::preview(&repo.0, Agent::Claude, command.to_str().unwrap(), false).unwrap();
     init::apply(&plan).unwrap();
     let text = fs::read_to_string(repo.0.join("CLAUDE.md")).unwrap();
+    #[cfg(unix)]
     assert!(text.contains("Review Desk'\"'\"'s CLI' submit"));
+    #[cfg(windows)]
+    assert!(text.contains(&format!(
+        "& '{}' submit",
+        command.to_str().unwrap().replace('\'', "''")
+    )));
     assert!(!repo.0.join("AGENTS.md").exists());
     let again = init::preview(&repo.0, Agent::Claude, command.to_str().unwrap(), false).unwrap();
     assert!(again.steps.iter().all(|s| s.after.is_none()));
