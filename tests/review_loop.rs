@@ -511,6 +511,11 @@ fn snapshot_works_before_the_first_commit() {
     let repo = Repository::new();
     repo.write("first.txt", "hello\n");
     repo.git(&["add", "first.txt"]);
+    let root = snapshot::repository_root(&repo.0).unwrap();
+    assert_eq!(
+        snapshot::resolve_base(&root, None).unwrap(),
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    );
     let snap = capture(&repo);
     assert_eq!(snap.head, None);
     assert_eq!(snap.files[0].change, Change::Added);
