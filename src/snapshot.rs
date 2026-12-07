@@ -135,7 +135,12 @@ pub fn resolve_base(root: &Path, base: Option<&str>) -> Result<String> {
     }
     match optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])? {
         Some(head) => Ok(head),
-        None => line(git(root, &["hash-object", "-t", "tree", "/dev/null"])?),
+        None => line(run_with_input(
+            root,
+            &["hash-object", "-t", "tree", "--stdin"],
+            Vec::new(),
+            MAX_GIT_OUTPUT,
+        )?),
     }
 }
 
