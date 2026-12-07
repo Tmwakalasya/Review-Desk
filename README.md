@@ -1,3 +1,5 @@
+<img src="docs/assets/icon-180.png" width="90" height="90" alt="Review Desk logo">
+
 # Review Desk
 
 [![CI](https://github.com/Tmwakalasya/Review-Desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Tmwakalasya/Review-Desk/actions/workflows/ci.yml)
