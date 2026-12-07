@@ -1,6 +1,14 @@
 name: Windows installer
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-release.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'web/**'
   workflow_dispatch:
   push:
     tags:
@@ -13,6 +21,7 @@ jobs:
   build:
     name: Build unsigned Windows installer
     runs-on: windows-2025
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
