@@ -1,12 +1,13 @@
 import SwiftUI
 
 struct DiffRow: Identifiable, Hashable {
-    enum Kind { case hunk, context, added, removed, note }
+    enum Kind { case hunk, context, added, removed, note, gap }
     let id: Int
     let kind: Kind
     let old: Int64?
     let new: Int64?
     let text: String
+    var hiddenLines: Int = 0
 }
 
 /// Turns a unified diff into rows with line numbers. Git's file headers are
@@ -18,16 +19,21 @@ enum DiffParser {
         var old: Int64 = 0
         var new: Int64 = 0
         var inHunk = false
-        for raw in patch.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(raw)
+        for raw in patch.components(separatedBy: "\n") {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if line.hasPrefix("@@ ") {
                 let parts = line.split(separator: " ", maxSplits: 4)
                 guard parts.count >= 4 else { continue }
-                old = Int64(parts[1].dropFirst().split(separator: ",").first ?? "") ?? 0
-                new = Int64(parts[2].dropFirst().split(separator: ",").first ?? "") ?? 0
+                let oldRange = parts[1].dropFirst().split(separator: ",")
+                let newRange = parts[2].dropFirst().split(separator: ",")
+                old = Int64(oldRange.first ?? "") ?? 0
+                new = Int64(newRange.first ?? "") ?? 0
+                // An empty range names the line BEFORE the insertion point.
+                if oldRange.last == "0" && oldRange.count == 2 { old += 1 }
+                if newRange.last == "0" && newRange.count == 2 { new += 1 }
                 inHunk = true
                 let context = parts.count > 4 ? String(parts[4]) : ""
-                rows.append(DiffRow(id: rows.count, kind: .hunk, old: nil, new: nil, text: hunkLabel(old: old, new: new, context: context)))
+                rows.append(DiffRow(id: rows.count, kind: .hunk, old: old, new: new, text: hunkLabel(old: old, new: new, context: context)))
             } else if line.hasPrefix("diff --git ") {
                 inHunk = false
             } else if inHunk, line.hasPrefix("+") {
@@ -89,76 +95,187 @@ private let codeInset: CGFloat = gutterWidth * 2 + 18
 
 private struct FileDiff: View {
     @Environment(AppModel.self) private var model
+    @Environment(AppearanceSettings.self) private var appearance
     let file: FileContext
-    @State private var hovered: Int?
+    @State private var highlighted: HighlightedFile?
+    @State private var expanded: [Int: Int] = [:]
 
     var body: some View {
-        let rows = DiffParser.rows(file.patch)
+        @Bindable var appearance = appearance
+        let rows = DiffParser.contextualRows(file.patch, before: file.beforeText, after: file.afterText, expanded: expanded)
         let anchored = anchor(file.comments, to: rows)
         VStack(spacing: 0) {
             FileHeader(file: file, rows: rows)
             Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if let notice = file.notice {
-                        NoticeBanner(text: notice)
-                    }
-                    if !anchored.loose.isEmpty || !anchored.earlierLoose.isEmpty || model.draft.map(isFileDraft) == true {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(anchored.earlierLoose) { comment in
-                                CommentCard(comment: comment, canDelete: false, place: place(of: comment), round: model.interdiff?.earlier)
-                            }
-                            ForEach(anchored.loose) { comment in
-                                CommentCard(comment: comment, canDelete: model.canComment, place: place(of: comment))
-                            }
-                            if model.draft.map(isFileDraft) == true {
-                                Composer(anchor: "On \(file.path)")
-                            }
-                        }
-                        .padding(16)
-                    }
-                    ForEach(rows) { row in
-                        DiffRowView(
-                            row: row,
-                            hovered: hovered == row.id,
-                            commentSide: commentSide(for: row),
-                            onComment: { side, line in model.startComment(path: file.path, line: line, side: side) })
-                        .onHover { inside in
-                            if inside { hovered = row.id } else if hovered == row.id { hovered = nil }
-                        }
-                        ForEach(anchored.earlierByRow[row.id] ?? []) { comment in
-                            CommentCard(comment: comment, canDelete: false, round: model.interdiff?.earlier)
-                                .padding(.leading, codeInset)
-                                .padding(.trailing, 20)
-                                .padding(.vertical, 6)
-                        }
-                        ForEach(anchored.byRow[row.id] ?? []) { comment in
-                            CommentCard(comment: comment, canDelete: model.canComment)
-                                .padding(.leading, codeInset)
-                                .padding(.trailing, 20)
-                                .padding(.vertical, 6)
-                        }
-                        if let draft = model.draft, draftRow(draft, rows: rows) == row.id {
-                            Composer(anchor: anchorLabel(draft))
-                                .padding(.leading, codeInset)
-                                .padding(.trailing, 20)
-                                .padding(.vertical, 6)
-                        }
-                    }
-                    if rows.isEmpty && file.notice == nil {
-                        Text("No textual changes.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.tertiary)
-                            .padding(20)
-                    }
+            HStack {
+                Picker("Diff layout", selection: $appearance.diffLayout) {
+                    ForEach(DiffLayout.allCases, id: \.self) { layout in Text(layout.label).tag(layout) }
                 }
-                .padding(.bottom, 60)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+                Spacer()
+                if !expanded.isEmpty {
+                    Button("Collapse context") { expanded = [:] }
+                        .buttonStyle(.plain).foregroundStyle(Theme.accent)
+                }
             }
+            .font(.system(size: 11.5))
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            Divider()
+            GeometryReader { geometry in
+                let split = appearance.diffLayout == .sideBySide && geometry.size.width >= 720
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if appearance.diffLayout == .sideBySide && !split {
+                            NoticeBanner(text: "Showing unified diff. Widen the diff pane to see both versions side by side.")
+                        }
+                        if split {
+                            HStack(spacing: 0) {
+                                Text(model.showingInterdiff ? "Round \(model.interdiff?.earlier ?? 1)" : "Before")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(model.showingInterdiff ? "Round \(model.selectedRound ?? 1)" : "After")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.secondary)
+                            .padding(.horizontal, gutterWidth).padding(.vertical, 8)
+                            .background(Theme.paper)
+                        }
+                        if let notice = file.notice {
+                            NoticeBanner(text: notice)
+                        }
+                        if appearance.syntaxHighlighting, highlighted?.input == file.syntaxInput, let failure = highlighted?.failure {
+                            NoticeBanner(text: failure)
+                        }
+                        if !anchored.loose.isEmpty || !anchored.earlierLoose.isEmpty || looseDraft(rows: rows) != nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(anchored.earlierLoose) { comment in
+                                    CommentCard(comment: comment, canDelete: false, place: place(of: comment), round: model.interdiff?.earlier)
+                                }
+                                ForEach(anchored.loose) { comment in
+                                    CommentCard(comment: comment, canDelete: model.canComment, place: place(of: comment))
+                                }
+                                if let draft = looseDraft(rows: rows) {
+                                    Composer(anchor: anchorLabel(draft))
+                                }
+                            }
+                            .padding(16)
+                        }
+                        if split {
+                            ForEach(DiffParser.pairs(rows)) { pair in
+                                if let heading = pair.heading {
+                                    codeRow(heading)
+                                } else {
+                                    HStack(alignment: .top, spacing: 0) {
+                                        splitCell(pair.left, side: .old)
+                                        splitCell(pair.right, side: .new)
+                                    }
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .overlay { Rectangle().fill(Theme.rule).frame(width: 1) }
+                                    ForEach(pair.rows) { row in
+                                        annotations(row, anchored: anchored, rows: rows, split: true)
+                                    }
+                                }
+                            }
+                        } else {
+                            ForEach(rows) { row in
+                                codeRow(row)
+                                annotations(row, anchored: anchored, rows: rows, split: false)
+                            }
+                        }
+                        if rows.isEmpty && file.notice == nil {
+                            Text("No textual changes.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.tertiary)
+                                .padding(20)
+                        }
+                    }
+                    .padding(.bottom, 60)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Rebuild layout-dependent annotations when switching
+                    // modes; the draft itself remains owned by AppModel.
+                    .id(split)
+                }
+                .defaultScrollAnchor(.topLeading, for: .alignment)
+            }
+        }
+        .task(id: HighlightRequest(input: file.syntaxInput, enabled: appearance.syntaxHighlighting)) {
+            highlighted = nil
+            guard appearance.syntaxHighlighting else { return }
+            let result = await SyntaxHighlighter.shared.highlight(file.syntaxInput)
+            guard !Task.isCancelled else { return }
+            highlighted = result
         }
     }
 
-    private func isFileDraft(_ draft: Draft) -> Bool {
-        draft.path == file.path && draft.line == nil
+    private struct HighlightRequest: Equatable {
+        let input: SyntaxInput
+        let enabled: Bool
+    }
+
+    private func looseDraft(rows: [DiffRow]) -> Draft? {
+        guard let draft = model.draft, draft.path == file.path, draftRow(draft, rows: rows) == nil else { return nil }
+        return draft
+    }
+
+    @ViewBuilder
+    private func codeRow(_ row: DiffRow) -> some View {
+        if row.kind == .gap {
+            HStack(spacing: 10) {
+                Button {
+                    expanded[row.id, default: 0] += min(20, row.hiddenLines)
+                } label: {
+                    Label("Show \(min(20, row.hiddenLines)) more lines", systemImage: "arrow.up.and.down")
+                }
+                .buttonStyle(.plain).foregroundStyle(Theme.accent)
+                Text("\(row.hiddenLines) hidden").foregroundStyle(Theme.tertiary)
+                Spacer()
+            }
+            .font(.system(size: 11.5))
+            .padding(.horizontal, 16).padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.paper)
+        } else {
+            DiffRowView(row: row, spans: spans(row),
+                        commentSide: commentSide(for: row),
+                        onComment: { side, line in model.startComment(path: file.path, line: line, side: side) })
+        }
+    }
+
+    private func spans(_ row: DiffRow, side: Side? = nil) -> [SyntaxSpan]? {
+        appearance.syntaxHighlighting && highlighted?.input == file.syntaxInput ? highlighted?.spans(for: row, side: side) : nil
+    }
+
+    @ViewBuilder
+    private func splitCell(_ row: DiffRow?, side: Side) -> some View {
+        if let row {
+            DiffRowView(row: row, spans: spans(row, side: side),
+                        commentSide: side == .old ? (file.canCommentOld ? row.old.map { (.old, $0) } : nil)
+                            : (file.canCommentNew ? row.new.map { (.new, $0) } : nil),
+                        onComment: { side, line in model.startComment(path: file.path, line: line, side: side) },
+                        displaySide: side)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(row.kind == .added ? Theme.addedRow : row.kind == .removed ? Theme.removedRow : Theme.canvas)
+        } else {
+            Theme.paper.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func annotations(_ row: DiffRow, anchored: Anchored, rows: [DiffRow], split: Bool) -> some View {
+        ForEach(anchored.earlierByRow[row.id] ?? []) { comment in
+            CommentCard(comment: comment, canDelete: false, place: split ? "Line \(comment.line ?? 0) · before" : nil, round: model.interdiff?.earlier)
+                .padding(.leading, split ? 16 : codeInset).padding(.trailing, 20).padding(.vertical, 6)
+        }
+        ForEach(anchored.byRow[row.id] ?? []) { comment in
+            CommentCard(comment: comment, canDelete: model.canComment, place: split ? place(of: comment) : nil)
+                .padding(.leading, split ? 16 : codeInset).padding(.trailing, 20).padding(.vertical, 6)
+        }
+        if let draft = model.draft, draftRow(draft, rows: rows) == row.id {
+            Composer(anchor: anchorLabel(draft))
+                .padding(.leading, split ? 16 : codeInset).padding(.trailing, 20).padding(.vertical, 6)
+        }
     }
 
     private func commentSide(for row: DiffRow) -> (Side, Int64)? {
@@ -170,22 +287,14 @@ private struct FileDiff: View {
         case .removed:
             if file.canCommentOld, let line = row.old { return (.old, line) }
             return nil
-        case .hunk, .note:
+        case .hunk, .note, .gap:
             return nil
-        }
-    }
-
-    private func rowIndex(side: Side?, line: Int64, rows: [DiffRow]) -> Int? {
-        switch side ?? .new {
-        case .new: rows.first { $0.new == line && $0.kind != .removed }?.id
-        case .old: rows.first { $0.old == line && $0.kind == .removed }?.id
-            ?? rows.first { $0.old == line }?.id
         }
     }
 
     private func draftRow(_ draft: Draft, rows: [DiffRow]) -> Int? {
         guard draft.path == file.path, let line = draft.line else { return nil }
-        return rowIndex(side: draft.side, line: line, rows: rows)
+        return file.commentRow(side: draft.side, line: line, rows: rows)
     }
 
     /// Comments placed under their line; the rest (whole-file, or lines the
@@ -200,7 +309,7 @@ private struct FileDiff: View {
     private func anchor(_ comments: [Comment], to rows: [DiffRow]) -> Anchored {
         var result = Anchored()
         for comment in comments {
-            if let line = comment.line, let row = rowIndex(side: comment.side, line: line, rows: rows) {
+            if let line = comment.line, let row = file.commentRow(side: comment.side, line: line, rows: rows) {
                 result.byRow[row, default: []].append(comment)
             } else {
                 result.loose.append(comment)
@@ -210,7 +319,7 @@ private struct FileDiff: View {
         // what those comments' line numbers refer to.
         for comment in file.earlierComments {
             if comment.side != .old, let line = comment.line,
-               let row = rows.first(where: { $0.old == line && $0.kind != .added })?.id {
+               let row = DiffParser.rowIndex(side: .old, line: line, rows: rows) {
                 result.earlierByRow[row, default: []].append(comment)
             } else {
                 result.earlierLoose.append(comment)
@@ -286,9 +395,11 @@ private struct FileHeader: View {
 
 private struct DiffRowView: View {
     let row: DiffRow
-    let hovered: Bool
+    let spans: [SyntaxSpan]?
+    @State private var hovered = false
     let commentSide: (Side, Int64)?
     let onComment: (Side, Int64) -> Void
+    var displaySide: Side? = nil
 
     var body: some View {
         switch row.kind {
@@ -310,15 +421,18 @@ private struct DiffRowView: View {
                 .padding(.vertical, 2)
         default:
             HStack(alignment: .top, spacing: 0) {
-                number(row.old)
-                number(row.new)
+                if let displaySide {
+                    number(displaySide == .old ? row.old : row.new)
+                } else {
+                    number(row.old)
+                    number(row.new)
+                }
                 Text(marker)
                     .font(Theme.code)
                     .foregroundStyle(markerColor)
                     .frame(width: 18)
-                Text(row.text.isEmpty ? " " : row.text)
+                Text(styledCode)
                     .font(Theme.code)
-                    .foregroundStyle(Theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
@@ -339,10 +453,23 @@ private struct DiffRowView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Comment on this line")
-                    .offset(x: gutterWidth * 2 - 9)
+                    .accessibilityLabel("Comment on \(side == .old ? "before" : "after") line \(line)")
+                    .offset(x: gutterWidth * (displaySide == nil ? 2 : 1) - 9)
                 }
             }
+            .onHover { hovered = $0 }
         }
+    }
+
+    private var styledCode: AttributedString {
+        var result = AttributedString()
+        let tokens = spans?.isEmpty == false ? spans! : [SyntaxSpan(text: row.text.isEmpty ? " " : row.text, kind: .plain)]
+        for token in tokens {
+            var part = AttributedString(token.text)
+            part.foregroundColor = token.kind.color
+            result.append(part)
+        }
+        return result
     }
 
     private func number(_ value: Int64?) -> some View {

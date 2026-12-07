@@ -18,6 +18,8 @@ struct LaunchOptions {
     var draftText: String?
     var submitDraft = false
     var decide: Verdict?
+    /// Draw the window as focused (colored controls). Briefly takes focus; for website images.
+    var active = false
 
     static let current = LaunchOptions(arguments: CommandLine.arguments)
 
@@ -40,6 +42,7 @@ struct LaunchOptions {
             case "--draft-text": draftText = value
             case "--submit-draft": submitDraft = value == "yes"
             case "--decide": decide = value == "approve" ? .approved : value == "request" ? .changesRequested : nil
+            case "--active": active = value == "yes"
             case "--size":
                 let parts = value?.split(separator: "x").compactMap { Double($0) } ?? []
                 if parts.count == 2 { size = CGSize(width: parts[0], height: parts[1]) }
@@ -83,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ReviewDeskApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    @State private var appearance = AppearanceSettings(defaults: LaunchOptions.current.database == nil
+        ? .standard : UserDefaults(suiteName: "io.github.tmwakalasya.ReviewDesk.preview")!)
     // Explicit scratch databases use separate preferences as well as separate data.
     @State private var onboarding = OnboardingModel(defaults: LaunchOptions.current.database == nil
         ? .standard : UserDefaults(suiteName: "io.github.tmwakalasya.ReviewDesk.preview")!)
@@ -93,13 +98,21 @@ struct ReviewDeskApp: App {
                 .environment(model)
                 .environment(onboarding)
                 .environment(delegate.notifications)
-                .frame(minWidth: 1040, minHeight: 640)
+                .environment(appearance)
+                .preferredColorScheme(appearance.colorScheme(snapshotAppearance:
+                    LaunchOptions.current.snapshot == nil ? nil : LaunchOptions.current.appearance))
+                .frame(minWidth: isAppearanceSnapshot ? 560 : 1040, minHeight: isAppearanceSnapshot ? 510 : 640)
         }
         .defaultSize(width: 1440, height: 900)
         .commands { ReviewCommands(model: onboarding.tutorial ?? model, onboarding: onboarding) }
         Settings {
-            NotificationSettingsView().environment(delegate.notifications)
+            DeskSettingsView().environment(delegate.notifications).environment(appearance)
+                .preferredColorScheme(appearance.theme.colorScheme)
         }
+    }
+
+    private var isAppearanceSnapshot: Bool {
+        LaunchOptions.current.snapshot != nil && LaunchOptions.current.onboarding == "appearance"
     }
 }
 
@@ -113,6 +126,8 @@ struct ContentView: View {
         Group {
             if LaunchOptions.current.snapshot != nil && LaunchOptions.current.onboarding == "notifications" {
                 NotificationSettingsView()
+            } else if LaunchOptions.current.snapshot != nil && LaunchOptions.current.onboarding == "appearance" {
+                DeskSettingsView()
             } else {
                 switch onboarding.page {
                 case .welcome: WelcomeView()
@@ -244,6 +259,10 @@ enum Snapshot {
             exit(2)
         }
         window.setContentSize(options.size)
+        if options.active {
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
         if let review = options.review { model.select(review: review) }
         if let round = options.round { model.choose(round: round) }
         if let onlySince = options.onlySince { model.setOnlySinceLastRound(onlySince) }

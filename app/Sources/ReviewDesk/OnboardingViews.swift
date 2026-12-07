@@ -87,6 +87,8 @@ struct WelcomeView: View {
 struct ProjectSetupView: View {
     @Environment(OnboardingModel.self) private var onboarding
     @Environment(AppModel.self) private var model
+    @Environment(AppearanceSettings.self) private var appearance
+    @Environment(\.openSettings) private var openSettings
     @State private var copied = false
 
     var body: some View {
@@ -192,7 +194,10 @@ struct ProjectSetupView: View {
             }.buttonStyle(.secondary)
             Text("Your agent may ask permission to run the bundled CLI. If you move Review Desk.app later, run setup again to update its path.")
                 .font(.system(size: 12)).foregroundStyle(Theme.secondary)
-            SettingsLink {
+            Button {
+                appearance.tab = .notifications
+                openSettings()
+            } label: {
                 Label("Set up review notifications…", systemImage: "bell")
             }.buttonStyle(.quiet)
             Divider()

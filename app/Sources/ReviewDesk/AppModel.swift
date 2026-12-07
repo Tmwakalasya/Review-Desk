@@ -35,6 +35,20 @@ struct FileContext {
     let canCommentNew: Bool
     let canCommentOld: Bool
     let canToggleViewed: Bool
+    let beforeText: String?
+    let afterText: String?
+
+    var syntaxInput: SyntaxInput {
+        SyntaxInput(path: path, previousPath: interdiffKind == nil ? previousPath : nil,
+                    before: beforeText, after: afterText)
+    }
+
+    func commentRow(side: Side?, line: Int64, rows: [DiffRow]) -> Int? {
+        // A current-round old-side comment names the BASE file, not the
+        // previous round shown on the left of a round comparison.
+        guard side != .old || interdiffKind == nil else { return nil }
+        return DiffParser.rowIndex(side: side, line: line, rows: rows)
+    }
 }
 
 @Observable @MainActor
@@ -57,6 +71,7 @@ final class AppModel {
     var review: Review?
     var round: Round?
     var interdiff: Interdiff?
+    var earlierRound: Round?
     /// Comments on the previous round, shown beside what changed since.
     var earlierComments: [Comment] = []
     var selectedReviewID: Int64?
@@ -109,6 +124,14 @@ final class AppModel {
         let file = round.files.first { $0.path == path }
         let comments = round.comments.filter { $0.path == path }
         if showingInterdiff, let change = interdiff?.files.first(where: { $0.path == path }) {
+            let previous = earlierRound?.files.first { $0.path == path }
+            // Match interdiff.rs: an untouched file has the base text captured
+            // by the other round. In particular, a reverted file has no entry
+            // in the later round, but still has an after side in the interdiff.
+            let beforeText = previous.map { $0.change == .deleted ? nil : $0.after }
+                ?? (file?.change == .added ? nil : file?.before)
+            let afterText = file.map { $0.change == .deleted ? nil : $0.after }
+                ?? (previous?.change == .added ? nil : previous?.before)
             // The later side of an interdiff uses the same line numbers as this round.
             return FileContext(
                 path: path, previousPath: file?.previousPath, change: file?.change,
@@ -117,7 +140,8 @@ final class AppModel {
                 viewed: file?.viewed ?? false, comments: comments,
                 earlierComments: earlierComments.filter { $0.path == path },
                 canCommentNew: canComment && file?.after != nil, canCommentOld: false,
-                canToggleViewed: isLatestRound && file != nil)
+                canToggleViewed: isLatestRound && file != nil,
+                beforeText: beforeText, afterText: afterText)
         }
         guard let file else { return nil }
         return FileContext(
@@ -126,7 +150,7 @@ final class AppModel {
             viewed: file.viewed, comments: comments, earlierComments: [],
             canCommentNew: canComment && file.after != nil,
             canCommentOld: canComment && file.before != nil,
-            canToggleViewed: isLatestRound)
+            canToggleViewed: isLatestRound, beforeText: file.before, afterText: file.after)
     }
 
     // MARK: Loading
@@ -170,6 +194,7 @@ final class AppModel {
         review = nil
         round = nil
         interdiff = nil
+        earlierRound = nil
         earlierComments = []
         selectedRound = nil
         selectedFile = nil
@@ -207,7 +232,8 @@ final class AppModel {
         guard let id = selectedReviewID, let number = selectedRound else { return }
         round = try call(["op": "round", "id": id, "number": number])
         interdiff = number > 1 ? try call(["op": "interdiff", "id": id, "number": number]) : nil
-        earlierComments = number > 1 ? try call(["op": "round", "id": id, "number": number - 1], as: Round.self).comments : []
+        earlierRound = number > 1 ? try call(["op": "round", "id": id, "number": number - 1]) : nil
+        earlierComments = earlierRound?.comments ?? []
         if interdiff == nil { onlySinceLastRound = false }
         let paths = visiblePaths
         selectedFile = keepFile.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
