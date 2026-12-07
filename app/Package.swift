@@ -23,5 +23,15 @@ let package = Package(
                 .linkedLibrary("review_desk"),
             ]
         ),
+        .testTarget(
+            name: "ReviewDeskTests",
+            dependencies: ["ReviewDesk"],
+            path: "Tests/ReviewDeskTests",
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .unsafeFlags(["-L", "\(repositoryRoot)/target/release"]),
+                .linkedLibrary("review_desk"),
+            ]
+        ),
     ]
 )

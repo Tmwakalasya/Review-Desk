@@ -6,6 +6,8 @@ import SwiftUI
 struct LaunchOptions {
     var database: String?
     var snapshot: String?
+    var onboarding: String?
+    var setupProject: String?
     var size = CGSize(width: 1440, height: 900)
     var appearance: String?
     var review: Int64?
@@ -27,6 +29,8 @@ struct LaunchOptions {
             switch flag {
             case "--db": database = value
             case "--snapshot": snapshot = value
+            case "--onboarding": onboarding = value
+            case "--setup-project": setupProject = value
             case "--appearance": appearance = value
             case "--review": review = value.flatMap { Int64($0) }
             case "--round": round = value.flatMap { Int64($0) }
@@ -45,7 +49,12 @@ struct LaunchOptions {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let notifications = ReviewNotifications(defaults: LaunchOptions.current.database == nil
+        ? .standard : UserDefaults(suiteName: "io.github.tmwakalasya.ReviewDesk.preview")!)
+    var cleanup: (() -> Void)?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         let options = LaunchOptions.current
         Core.databasePath = options.database
@@ -56,49 +65,107 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let appearance = options.appearance {
             NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         }
+        if options.snapshot == nil {
+            notifications.start()
+        }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationDidBecomeActive(_ notification: Notification) { notifications.refreshAuthorization() }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { notifications.openWindow?() }
+        return true
+    }
+    func applicationWillTerminate(_ notification: Notification) { cleanup?() }
 }
 
 @main
 struct ReviewDeskApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
+    // Explicit scratch databases use separate preferences as well as separate data.
+    @State private var onboarding = OnboardingModel(defaults: LaunchOptions.current.database == nil
+        ? .standard : UserDefaults(suiteName: "io.github.tmwakalasya.ReviewDesk.preview")!)
 
     var body: some Scene {
         Window("Review Desk", id: "main") {
-            ContentView()
+            ContentView(delegate: delegate)
                 .environment(model)
+                .environment(onboarding)
+                .environment(delegate.notifications)
                 .frame(minWidth: 1040, minHeight: 640)
         }
         .defaultSize(width: 1440, height: 900)
-        .commands { ReviewCommands(model: model) }
+        .commands { ReviewCommands(model: onboarding.tutorial ?? model, onboarding: onboarding) }
+        Settings {
+            NotificationSettingsView().environment(delegate.notifications)
+        }
     }
 }
 
 struct ContentView: View {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
     @Environment(AppModel.self) private var model
+    @Environment(OnboardingModel.self) private var onboarding
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar()
-                .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 360)
-        } content: {
-            ReviewPane()
-                .navigationSplitViewColumnWidth(min: 340, ideal: 380, max: 500)
-        } detail: {
-            DiffPane()
+        Group {
+            if LaunchOptions.current.snapshot != nil && LaunchOptions.current.onboarding == "notifications" {
+                NotificationSettingsView()
+            } else {
+                switch onboarding.page {
+                case .welcome: WelcomeView()
+                case .setup: ProjectSetupView()
+                case .tutorial:
+                    if let tutorial = onboarding.tutorial { TutorialView().environment(tutorial) }
+                case .desk: ReviewWorkspace()
+                }
+            }
         }
         .navigationTitle("Review Desk")
-        .navigationSubtitle(subtitle)
-        .overlay(alignment: .bottom) {
-            if let toast = model.toast { ToastView(toast: toast) }
-        }
-        .animation(.easeOut(duration: 0.2), value: model.toast)
+        .navigationSubtitle(onboarding.page == .tutorial ? "Tutorial · sample data" : onboarding.page == .desk ? subtitle : "")
         .task {
+            let notifications = delegate.notifications
+            notifications.reportError = { model.show($0) }
+            notifications.openWindow = { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+            notifications.openReview = { id in
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+                onboarding.skip()
+                model.poll()
+                guard model.reviews.contains(where: { $0.id == id }) else {
+                    model.show("That review is no longer in this inbox."); return
+                }
+                model.select(review: id)
+                model.reload(keepPosition: false)
+            }
+            delegate.cleanup = { onboarding.endTutorial(); model.stop() }
+            model.onReviewsChanged = { notifications.observe($0) }
             model.start()
-            await Snapshot.runIfRequested(model: model)
+            if model.loaded { onboarding.offerIfNeeded(hasReviews: !model.reviews.isEmpty) }
+            let options = LaunchOptions.current
+            if let screen = options.onboarding, options.snapshot != nil {
+                if screen.hasPrefix("tutorial") {
+                    onboarding.startTutorial()
+                    if screen == "tutorial-comment" {
+                        onboarding.tutorial?.toggleViewedCurrent()
+                        onboarding.composeTutorialComment()
+                    }
+                    if screen == "tutorial-revision" || screen == "tutorial-complete" {
+                        onboarding.composeTutorialComment(); onboarding.tutorial?.submitDraft()
+                        onboarding.tutorial?.decide(.changesRequested); onboarding.showRevision()
+                        if screen == "tutorial-complete" { onboarding.tutorial?.decide(.approved) }
+                    }
+                } else if screen == "welcome" { onboarding.showWelcome() }
+                else if screen == "setup" { onboarding.showSetup() }
+            }
+            if let project = options.setupProject, options.snapshot != nil {
+                onboarding.showSetup()
+                onboarding.setup.project = URL(fileURLWithPath: project)
+                onboarding.setup.preview()
+            }
+            await Snapshot.runIfRequested(model: onboarding.tutorial ?? model)
         }
     }
 
@@ -113,8 +180,24 @@ struct ContentView: View {
     }
 }
 
+struct ReviewWorkspace: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        NavigationSplitView {
+            Sidebar().navigationSplitViewColumnWidth(min: model.isTutorial ? 180 : 230,
+                ideal: model.isTutorial ? 210 : 270, max: model.isTutorial ? 230 : 360)
+        } content: {
+            ReviewPane().navigationSplitViewColumnWidth(min: model.isTutorial ? 260 : 340,
+                ideal: model.isTutorial ? 300 : 380, max: model.isTutorial ? 340 : 500)
+        } detail: { DiffPane() }
+        .overlay(alignment: .bottom) { if let toast = model.toast { ToastView(toast: toast) } }
+        .animation(.easeOut(duration: 0.2), value: model.toast)
+    }
+}
+
 struct ReviewCommands: Commands {
     let model: AppModel
+    let onboarding: OnboardingModel
 
     var body: some Commands {
         CommandMenu("Review") {
@@ -137,7 +220,11 @@ struct ReviewCommands: Commands {
                 .disabled(!model.canRequestChanges)
             Button("Approve") { model.decide(.approved) }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(!model.canDecide)
+                .disabled(!model.canApprove)
+            Divider()
+            Button("Getting Started", action: onboarding.showWelcome)
+            Button("Try Sample Review", action: onboarding.startTutorial)
+            Button("Set Up Project", action: onboarding.showSetup)
             Divider()
             Button("Copy Agent Instructions") { model.copyAgentGuide() }
             Button("Refresh") { model.poll() }

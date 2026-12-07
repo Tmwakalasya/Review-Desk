@@ -1,10 +1,12 @@
 pub mod bridge;
 pub mod feedback;
 pub mod git;
+pub mod init;
 pub mod interdiff;
 pub mod report;
 pub mod snapshot;
 pub mod store;
+pub mod tutorial;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

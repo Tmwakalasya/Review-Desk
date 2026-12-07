@@ -17,47 +17,20 @@ struct Placeholder: View {
     }
 }
 
-/// First run: how work gets here.
+/// Returning users can restart setup or practice without relaunching the app.
 struct NoReviewsView: View {
-    @Environment(AppModel.self) private var model
-
+    @Environment(OnboardingModel.self) private var onboarding
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "tray")
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(Theme.accent)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("No reviews yet")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                Text("When a coding agent finishes a task, it submits the work here. You comment, then approve it or send it back, and the agent reads your feedback.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 18) {
+            Image(systemName: "tray").font(.system(size: 28, weight: .light)).foregroundStyle(Theme.accent)
+            Text("Ready for your first review").font(.system(size: 22, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text("Set up a project so your coding agent can submit its work here. You’ll review the changes and send feedback from this window.")
+                .font(.system(size: 14)).lineSpacing(3).foregroundStyle(Theme.secondary)
+            HStack(spacing: 12) {
+                Button("Set up a project", action: onboarding.showSetup).buttonStyle(.primary)
+                Button("Try a sample review", action: onboarding.startTutorial).buttonStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Eyebrow(text: "An agent submits with")
-                Text("review-desk submit --title \"Keep drafts\" \\\n  --request \"Don't lose my draft\" \\\n  --summary \"What changed\"\nreview-desk feedback 1 --wait 90")
-                    .font(Theme.code)
-                    .foregroundStyle(Theme.ink)
-                    .textSelection(.enabled)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule))
-            }
-            HStack(spacing: 8) {
-                Button("Copy agent instructions") { model.copyAgentGuide() }
-                    .buttonStyle(.primary)
-                Text("Paste them into CLAUDE.md or AGENTS.md.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondary)
-            }
-        }
-        .frame(maxWidth: 480)
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.frame(maxWidth: 460).padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

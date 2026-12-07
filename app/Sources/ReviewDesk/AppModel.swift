@@ -39,6 +39,20 @@ struct FileContext {
 
 @Observable @MainActor
 final class AppModel {
+    let database: String?
+    let isTutorial: Bool
+
+    init(database: String? = nil, isTutorial: Bool = false) {
+        self.database = database
+        self.isTutorial = isTutorial
+    }
+
+    func call<T: Decodable>(_ request: [String: Any], as type: T.Type = T.self) throws -> T {
+        try Core.call(request, as: type, database: database)
+    }
+
+    func stop() { polling?.cancel(); polling = nil }
+
     var reviews: [ReviewSummary] = []
     var review: Review?
     var round: Round?
@@ -54,6 +68,9 @@ final class AppModel {
     var loaded = false
 
     @ObservationIgnored private var polling: Task<Void, Never>?
+    /// App-level effects receive only successful inbox reads. Tutorial models
+    /// have no listener, so their sample reviews never affect system alerts.
+    @ObservationIgnored var onReviewsChanged: (([ReviewSummary]) -> Void)?
 
     // MARK: Derived state
 
@@ -68,6 +85,7 @@ final class AppModel {
         isLatestRound && review?.status != .closed && round?.info.verdict == nil
     }
     var canDecide: Bool { isLatestRound && review?.status == .needsReview }
+    var canApprove: Bool { canDecide && (!isTutorial || (round?.info.number ?? 0) > 1) }
     var canRequestChanges: Bool { canDecide && !(round?.comments.isEmpty ?? true) }
     var showingInterdiff: Bool { onlySinceLastRound && interdiff != nil }
 
@@ -119,7 +137,9 @@ final class AppModel {
         // Agents write from other processes; checking every two seconds is cheap.
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return } // cancellation must not poll a tutorial DB after cleanup
+                guard !Task.isCancelled else { return }
                 self?.poll()
             }
         }
@@ -127,8 +147,9 @@ final class AppModel {
 
     func refreshList() {
         do {
-            reviews = try Core.call(["op": "list", "all": true])
+            reviews = try call(["op": "list", "all": true])
             loaded = true
+            if !isTutorial { onReviewsChanged?(reviews) }
         } catch {
             show(error)
         }
@@ -159,7 +180,7 @@ final class AppModel {
     func reload(keepPosition: Bool) {
         guard let id = selectedReviewID else { return }
         do {
-            let fresh: Review = try Core.call(["op": "review", "id": id])
+            let fresh: Review = try call(["op": "review", "id": id])
             let previousLatest = review?.latestNumber
             let wasOnLatest = selectedRound == nil || selectedRound == previousLatest
             let newRound = previousLatest != nil && previousLatest != fresh.latestNumber
@@ -184,9 +205,9 @@ final class AppModel {
 
     private func loadRound(keepFile: String?) throws {
         guard let id = selectedReviewID, let number = selectedRound else { return }
-        round = try Core.call(["op": "round", "id": id, "number": number])
-        interdiff = number > 1 ? try Core.call(["op": "interdiff", "id": id, "number": number]) : nil
-        earlierComments = number > 1 ? try Core.call(["op": "round", "id": id, "number": number - 1], as: Round.self).comments : []
+        round = try call(["op": "round", "id": id, "number": number])
+        interdiff = number > 1 ? try call(["op": "interdiff", "id": id, "number": number]) : nil
+        earlierComments = number > 1 ? try call(["op": "round", "id": id, "number": number - 1], as: Round.self).comments : []
         if interdiff == nil { onlySinceLastRound = false }
         let paths = visiblePaths
         selectedFile = keepFile.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
@@ -228,7 +249,7 @@ final class AppModel {
               let viewed = round.map({ !$0.files[index].viewed })
         else { return }
         do {
-            let _: Nothing = try Core.call(
+            let _: Nothing = try call(
                 ["op": "viewed", "id": id, "round": shownRound, "path": path, "viewed": viewed])
             round?.files[index].viewed = viewed
         } catch {
@@ -255,7 +276,7 @@ final class AppModel {
             request["side"] = (draft.side ?? .new).rawValue
         }
         do {
-            let _: CommentAdded = try Core.call(request)
+            let _: CommentAdded = try call(request)
             self.draft = nil
             reload(keepPosition: true)
             refreshList()
@@ -267,7 +288,7 @@ final class AppModel {
     func delete(_ comment: Comment) {
         guard let id = selectedReviewID else { return }
         do {
-            let _: Nothing = try Core.call(
+            let _: Nothing = try call(
                 ["op": "delete_comment", "id": id, "round": shownRound, "comment": comment.id])
             reload(keepPosition: true)
             refreshList()
@@ -278,8 +299,9 @@ final class AppModel {
 
     func decide(_ verdict: Verdict) {
         guard let id = selectedReviewID, canDecide else { return }
+        guard verdict != .approved || canApprove else { return }
         do {
-            let _: VerdictRecorded = try Core.call(
+            let _: VerdictRecorded = try call(
                 ["op": "verdict", "id": id, "round": shownRound, "verdict": verdict.rawValue])
             draft = nil
             reload(keepPosition: true)
@@ -292,7 +314,7 @@ final class AppModel {
 
     func copyAgentGuide() {
         do {
-            let guide: String = try Core.call(["op": "guide"])
+            let guide: String = try call(["op": "guide"])
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(guide, forType: .string)
             show("Agent instructions copied.")

@@ -230,8 +230,8 @@ When every item is addressed, submit from the repository:
         <div class="copy">
           <p class="eyebrow">For agents</p>
           <h2>Tell your agent once.</h2>
-          <p>Paste these instructions into <code>CLAUDE.md</code>, <code>AGENTS.md</code> or your agent's system prompt. From then on it submits work for review instead of reporting it as done.</p>
-          <p>The app has a button that copies them, and <code>review-desk guide</code> prints them.</p>
+          <p>Choose <strong>Review → Set Up Project</strong>, select a Git folder and your agent, and preview the instruction changes before applying them. The app includes the CLI and configures its path for you.</p>
+          <p>Then paste the handoff prompt into a fresh agent session. For terminal setup, run <code>review-desk init</code>. The guide below is also available for manual configuration.</p>
         </div>
         <div class="codeblock">
           <button class="copy-button" type="button" data-copy="guide">Copy</button>
@@ -276,12 +276,13 @@ you started from. Later rounds reuse the first round's base.</pre>
         <div class="actions left">
           <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac (Apple silicon) <span class="arrow" aria-hidden="true">→</span></a>
         </div>
-        <p class="fine">It's an early version and not signed yet, so the first time, right-click the app and choose Open. To build it yourself instead, you need Rust, Git and the Xcode command-line tools:</p>
+        <p class="fine">Signed with Developer ID and notarized by Apple. Move the app to Applications and open it. Try the sample review, then choose <strong>Set up my project</strong>. Enable review notifications in Settings; the Dock badge counts reviews waiting for your decision.</p>
+        <p class="fine">To build it yourself instead, you need Rust, Git and the Xcode command-line tools:</p>
         <div class="codeblock">
           <button class="copy-button" type="button" data-copy="install">Copy</button>
 <pre id="install-code"><span class="c-cmd">git clone</span> https://github.com/Tmwakalasya/Review-Desk.git
 <span class="c-cmd">cd</span> Review-Desk
-<span class="c-cmd">cargo install</span> --path .   <span class="c-dim"># the review-desk command, for agents</span>
+<span class="c-cmd">cargo fetch</span> --locked    <span class="c-dim"># download the pinned Rust dependencies</span>
 <span class="c-cmd">make</span> app                 <span class="c-dim"># builds build/Review Desk.app</span>
 <span class="c-cmd">make</span> demo                <span class="c-dim"># opens the app on sample reviews</span></pre>
         </div>

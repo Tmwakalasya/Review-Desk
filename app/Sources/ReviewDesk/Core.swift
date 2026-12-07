@@ -132,7 +132,8 @@ enum Core {
     private struct Success<T: Decodable>: Decodable { let ok: T }
     private struct Failure: Decodable { let error: String }
 
-    static func call<T: Decodable>(_ request: [String: Any], as type: T.Type = T.self) throws -> T {
+    static func call<T: Decodable>(_ request: [String: Any], as type: T.Type = T.self, database: String? = nil) throws -> T {
+        let databasePath = database ?? self.databasePath
         let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
         let response: UnsafeMutablePointer<CChar>? = json.withCString { request in
             guard let databasePath else { return review_desk_call(nil, request) }

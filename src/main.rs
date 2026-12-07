@@ -34,6 +34,9 @@ For reviewers
   close ID                     Stop a review without approving it
 
 Other
+  init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
+       [--command PATH] [--allow-claude]
+                               Set up agent instructions (permissions are opt-in)
   report REPO [--output FILE]  Write a standalone HTML page of a working copy
   db                           Print the database path
 
@@ -78,6 +81,11 @@ fn run() -> Result<u8> {
         "-h" | "--help" | "help" => print!("{HELP}"),
         "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
         "guide" => print!("{AGENT_GUIDE}"),
+        "init" => setup(&Args::parse(
+            rest,
+            &["--repo", "--agent", "--command"],
+            &["--preview", "--json", "--allow-claude"],
+        )?)?,
         "db" => println!("{}", default_path()?.display()),
         "submit" => submit(&Args::parse(
             rest,
@@ -631,5 +639,44 @@ fn write_report(args: &Args) -> Result<()> {
         review.files.len()
     );
     println!("Open in your browser: {}", output.canonicalize()?.display());
+    Ok(())
+}
+
+fn setup(args: &Args) -> Result<()> {
+    if !args.positional.is_empty() {
+        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]".into());
+    }
+    let plan = review_desk::init::preview(
+        Path::new(args.one("--repo")?.unwrap_or(".")),
+        review_desk::init::Agent::parse(args.one("--agent")?.unwrap_or("both"))?,
+        args.one("--command")?.unwrap_or("review-desk"),
+        args.has("--allow-claude"),
+    )?;
+    if !args.has("--preview") {
+        review_desk::init::apply(&plan)?;
+    }
+    if args.has("--json") {
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+    } else {
+        println!(
+            "{} {}",
+            if args.has("--preview") {
+                "Setup preview for"
+            } else {
+                "Configured"
+            },
+            plan.repo_root
+        );
+        for step in &plan.steps {
+            println!("  {}: {} · {}", step.action.label(), step.path, step.detail);
+        }
+        if args.has("--preview") {
+            println!("No files written. Run without --preview to apply.");
+        } else {
+            println!(
+                "Start a new agent session in this project so it reads the instructions. Your first submitted review confirms the connection."
+            );
+        }
+    }
     Ok(())
 }

@@ -1,6 +1,6 @@
 [package]
 name = "review-desk"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Review the work coding agents hand you, and send feedback back to them"
 
@@ -15,5 +15,5 @@ codegen-units = 1
 [dependencies]
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 similar = "=3.2.1"

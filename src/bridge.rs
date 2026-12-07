@@ -12,6 +12,18 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    SetupPreview {
+        path: String,
+        agent: crate::init::Agent,
+        command: String,
+    },
+    SetupApply {
+        plan: crate::init::Setup,
+    },
+    TutorialStart,
+    TutorialAdvance {
+        id: i64,
+    },
     List {
         #[serde(default)]
         all: bool,
@@ -73,6 +85,29 @@ pub fn handle(db: &Path, request: &str) -> String {
 fn dispatch(db: &Path, request: &str) -> Result<Value> {
     let request: Request = serde_json::from_str(request)?;
     match request {
+        Request::SetupPreview {
+            path,
+            agent,
+            command,
+        } => {
+            return Ok(serde_json::to_value(crate::init::preview_for_database(
+                Path::new(&path),
+                agent,
+                &command,
+                false,
+                Some(db.to_str().ok_or("Database path is not UTF-8")?),
+            )?)?);
+        }
+        Request::SetupApply { plan } => {
+            if plan.allow_claude {
+                return Err("App setup does not change global agent permissions".into());
+            }
+            return Ok(serde_json::to_value(crate::init::apply(&plan)?)?);
+        }
+        Request::TutorialStart => return Ok(json!({"id": crate::tutorial::start(db)?})),
+        Request::TutorialAdvance { id } => {
+            return Ok(json!({"round": crate::tutorial::advance(db, id)?}));
+        }
         Request::Guide => return Ok(json!(AGENT_GUIDE)),
         Request::DbPath => return Ok(json!(db.display().to_string())),
         _ => {}
@@ -140,7 +175,12 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             store.close(id)?;
             json!({})
         }
-        Request::Guide | Request::DbPath => unreachable!("answered above"),
+        Request::Guide
+        | Request::DbPath
+        | Request::SetupPreview { .. }
+        | Request::SetupApply { .. }
+        | Request::TutorialStart
+        | Request::TutorialAdvance { .. } => unreachable!("answered above"),
     })
 }
 

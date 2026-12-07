@@ -8,9 +8,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 1;
 const MAX_COMMENT: usize = 20_000;
 
+/// The version this build reads and writes: the original schema plus every
+/// migration.
+pub const SCHEMA_VERSION: i64 = 1 + MIGRATIONS.len() as i64;
+
+/// Schema changes, oldest first: `MIGRATIONS[0]` takes a database from version
+/// 1 to 2, `MIGRATIONS[1]` from 2 to 3, and so on. New databases get `SCHEMA`
+/// and then every migration, so new and upgraded databases are built by the
+/// same statements.
+///
+/// To change the schema, append a migration. Never edit `SCHEMA` or a
+/// migration that has shipped: people's databases were built from them.
+/// Each migration runs inside the upgrade transaction with foreign keys on, so
+/// prefer `ALTER TABLE … ADD COLUMN` and new tables to rebuilding a table.
+const MIGRATIONS: &[&str] = &[];
+
+/// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
 const SCHEMA: &str = "
 CREATE TABLE reviews (
     id         INTEGER PRIMARY KEY,
@@ -274,6 +289,14 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, MIGRATIONS)
+    }
+
+    /// `open`, with the migration list as a parameter so tests can exercise
+    /// upgrades before a real migration exists.
+    #[doc(hidden)]
+    pub fn open_with(path: &Path, migrations: &[&str]) -> Result<Self> {
+        let current = 1 + migrations.len() as i64;
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             fs::create_dir_all(dir)
                 .map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
@@ -284,22 +307,38 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         // WAL lets the app read while an agent's CLI call writes.
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        // Another process may be creating the schema at the same moment.
+        let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found > current {
+            return Err(too_new(path, found, current).into());
+        }
+        if (1..current).contains(&found) {
+            back_up(&conn, path, found)?;
+        }
+        // Another process may be creating or upgrading the schema at the same
+        // moment, so decide again under the write lock.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        match version {
-            0 => {
+        if version > current {
+            return Err(too_new(path, version, current).into());
+        }
+        if version < current {
+            if version == 0 {
                 tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
-            SCHEMA_VERSION => {}
-            newer => {
-                return Err(format!(
-                    "{} uses schema version {newer}; this Review Desk understands {SCHEMA_VERSION}. Update Review Desk.",
-                    path.display()
-                )
-                .into());
+            for (index, migration) in migrations
+                .iter()
+                .enumerate()
+                .skip((version.max(1) - 1) as usize)
+            {
+                tx.execute_batch(migration).map_err(|error| {
+                    format!(
+                        "Upgrading {} to schema version {} failed: {error}",
+                        path.display(),
+                        index + 2
+                    )
+                })?;
             }
+            tx.pragma_update(None, "user_version", current)?;
         }
         tx.commit()?;
         Ok(Self { conn })
@@ -608,6 +647,52 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn too_new(path: &Path, found: i64, current: i64) -> String {
+    format!(
+        "{} was written by a newer Review Desk (schema version {found}; this one understands {current}). Update Review Desk.",
+        path.display()
+    )
+}
+
+/// Copy the database before upgrading it, once per old version, so a failed or
+/// regretted upgrade can be undone by hand.
+fn back_up(conn: &Connection, path: &Path, version: i64) -> Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".v{version}.backup"));
+    let backup = PathBuf::from(name);
+    if backup.exists() {
+        return validate_backup(&backup, version);
+    }
+    let target = backup.to_str().ok_or("Database path is not UTF-8")?;
+    match conn.execute("VACUUM INTO ?1", [target]) {
+        Ok(_) => validate_backup(&backup, version),
+        // A failed VACUUM may leave a partial file. Only accept another
+        // process's backup if it is a readable, complete database of this version.
+        Err(error) if backup.exists() => validate_backup(&backup, version).map_err(|validation| {
+            format!(
+                "Could not back up {}: {error}; {validation}",
+                path.display()
+            )
+            .into()
+        }),
+        Err(error) => Err(format!(
+            "Could not back up {} before upgrading it: {error}",
+            path.display()
+        )
+        .into()),
+    }
+}
+
+fn validate_backup(path: &Path, version: i64) -> Result<()> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let integrity: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if integrity != "ok" || found != version {
+        return Err(format!("{} is not a complete schema version {version} backup. Preserve it elsewhere and retry the upgrade.", path.display()).into());
+    }
+    Ok(())
 }
 
 /// The latest round, provided it is the round the reviewer was looking at.

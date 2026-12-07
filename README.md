@@ -1,5 +1,7 @@
 # Review Desk
 
+[![CI](https://github.com/Tmwakalasya/Review-Desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Tmwakalasya/Review-Desk/actions/workflows/ci.yml)
+
 Review the work coding agents hand you, and send feedback back to them.
 **Website:** https://tmwakalasya.github.io/Review-Desk/ · Built by
 [Tuntufye Mwakalasya](https://github.com/Tmwakalasya)
@@ -31,18 +33,95 @@ loop between you and the agent; the pull request is for your team.
 ## Install
 
 **Download:** the [latest release](https://github.com/Tmwakalasya/Review-Desk/releases/latest)
-has the app and the `review-desk` command for Apple silicon Macs (macOS 15+). It
-isn't signed yet, so right-click the app and choose Open the first time.
+has the app and the `review-desk` command for Apple silicon Macs (macOS 15+).
+The app is signed with Developer ID and notarized by Apple.
+
+1. Unzip the download, move **Review Desk.app** to **Applications**, and open it.
+2. Choose **Try a sample review** to learn the comment → revision → approval loop.
+3. Choose **Set up my project**, select a Git folder and your coding agent, then
+   preview and apply the instruction changes.
+4. Paste the handoff prompt into a fresh agent session in that project and give
+   it a task. Its submission will appear in your inbox.
+5. Enable **Review Desk → Settings → Notify me when a review is ready** if you
+   want macOS alerts. The Dock badge counts reviews awaiting your decision.
+
+The app includes the CLI and configures its path for your agent. Manual PATH
+setup is optional; `INSTALL.txt` also covers terminal-only use.
 
 **Build from source:** requires macOS 15+, Rust, Cargo, Git, and the Xcode
 command-line tools.
 
 ```sh
-cargo install --path .        # puts review-desk on your PATH for agents
+cargo fetch --locked          # downloads the pinned Rust dependencies
 make app                      # builds build/Review Desk.app
 make demo                     # opens the app on sample reviews
-review-desk guide             # what to tell an agent
+cargo install --path . --locked # optional: put review-desk on PATH
 ```
+
+## Guided setup
+
+Version 0.4.0 includes a first-run welcome screen and a guided project setup.
+
+- **Try a sample review** walks through reading a diff, adding a comment,
+  requesting changes, comparing a simulated second round, and approving it.
+  It uses the real review controls with a separate temporary database; no agent
+  or account is needed. Exiting the tutorial removes its sample data.
+- **Set up my project** lets you choose a Git folder and Claude Code, Codex, or
+  both. Preview the exact instruction-file changes before applying them.
+  Existing instructions are preserved, and changed previews must be reviewed
+  again. The app uses its bundled CLI by absolute path, so no PATH setup is
+  required. Commands also name the app’s database so agent submissions return
+  to the same inbox. Move the app to its permanent location before setup; repeat setup
+  if you move it later.
+- Setup confirms the CLI and instruction files, then waits for a new review or
+  round from that project to verify the connection. Start a new agent session
+  after setup so it reads the updated instructions. Agent permissions remain
+  unchanged; the agent may ask before running the bundled command.
+- Skip the welcome screen or replay it through **Review → Getting Started**.
+  Existing users with reviews go directly to their inbox.
+
+For terminal users, setup is also available as an idempotent command:
+
+```sh
+review-desk init --agent both --preview --json  # inspect without writing
+review-desk init --agent both                  # apply to the current Git repo
+```
+
+Use `--repo PATH` for another repository, or `--agent claude` / `--agent codex`
+for just one agent. `--command /absolute/path/to/review-desk` embeds a specific
+CLI path. App-generated instructions contain local app and database paths; use
+the CLI with its default command for portable instructions in a shared project.
+Setup changes only `CLAUDE.md` and/or `AGENTS.md` by default.
+`--allow-claude` explicitly adds the `review-desk` permission to Claude Code's
+user settings; it requires the normal command on PATH. The app never changes
+those global permissions. An I/O failure between files can leave part of setup
+applied; the error says so, and rerunning safely completes the remaining files.
+
+Run `make check` for Rust checks and `make check-app` for native onboarding tests.
+Both use the local Rust dependencies. `make app` builds the complete app bundle.
+For a fresh local trial without touching your regular reviews:
+
+```sh
+trial_dir=$(mktemp -d /tmp/review-desk-trial.XXXXXX)
+open -n "build/Review Desk.app" --args --db "$trial_dir/reviews.db"
+```
+
+### Notifications and Dock badge
+
+Open **Review Desk → Settings** or **Notifications…** in the inbox to enable
+macOS notifications. New reviews and revisions produce an alert with the agent,
+project, and title; clicking it opens the review. The initial inbox load is quiet,
+so reopening the app does not replay old submissions. Notification delivery also
+depends on your macOS notification settings and Focus mode.
+
+The Dock badge counts reviews awaiting a decision. Approving, requesting changes,
+or closing a review removes it from the count; reading it does not. The badge can
+be turned off independently in Settings. Tutorial reviews never trigger alerts
+or count toward the badge.
+
+Closing the window leaves the app running and checking for submissions. Click
+its Dock icon to reopen it. **Quit (⌘Q)** stops notifications until the app is
+opened again; this version does not launch automatically at login.
 
 ## The Mac app
 
@@ -93,8 +172,9 @@ review-desk interdiff 1                    # only what changed since round 1
 review-desk approve 1 --round 2            # say which round you read
 ```
 
-To have an agent use it, add the output of `review-desk guide` to its
-instructions (for example a project's `CLAUDE.md` or `AGENTS.md`).
+Use **Review → Set Up Project** in the app, or run `review-desk init` from the
+project, to install the agent instructions. `review-desk guide` is also available
+when you want to configure an agent manually.
 
 ### The agent contract
 
@@ -137,8 +217,8 @@ Base versions are read through one `git cat-file --batch` (plus one
 `--batch-check` for sizes) and each working file is read once, so a capture
 starts the same handful of Git processes however many files changed.
 
-The repository is only read. Review Desk never commits, stages, resets, or runs
-project code, and it disables Git's external diff, textconv, and fsmonitor
+Review capture only reads the repository. Review Desk never commits, stages,
+resets, or runs project code, and it disables Git's external diff, textconv, and fsmonitor
 helpers. Pause agents while submitting: added and removed files and a moving HEAD
 are detected, but content-only edits during a capture can still race.
 
@@ -148,11 +228,16 @@ One SQLite file shared by the CLI, agents, and the Mac app:
 `~/Library/Application Support/Review Desk/reviews.db`, or `REVIEW_DESK_DB`.
 `review-desk db` prints the path. It contains source code from submitted changes.
 
-## Checks
+## Contributing and checks
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, development data, and the review
+invariants. CI checks pull requests on Linux and macOS, including native app tests
+and a Mac app build.
 
 ```sh
 make build
 make check    # rustfmt, Clippy with warnings denied, integration tests
+make check-app # native app tests (macOS)
 ```
 
 Tests create and remove disposable Git repositories and databases.
@@ -192,10 +277,10 @@ working copy, still available as `review-desk report <repository>`.
   files stored through Git LFS or with line-ending conversion show raw
   differences.
 
-- The app is built locally and not notarized; it is not yet distributed.
+- The download supports Apple silicon Macs only; no Intel build yet.
 - Diffs are unified only; no side-by-side view or expandable context yet, though
   each round stores the full text needed for both.
 - No MCP server yet; agents use the CLI.
-- No checks are run or recorded.
+- Review Desk does not run your project's tests or record their results.
 - Up to 300 files per round; Git output is capped at 8 MiB per command.
 - Comparing rounds assumes a shared base; if `--base` moves, `interdiff` says so.

@@ -355,7 +355,8 @@ private struct DecisionBar: View {
                         Text("Approve").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.primary)
-                    .help("Accept this round (⇧⌘A)")
+                    .disabled(!model.canApprove)
+                    .help(model.canApprove ? "Accept this round (⇧⌘A)" : "In the tutorial, request a fix before approving")
                 }
                 .lineLimit(1)
             }

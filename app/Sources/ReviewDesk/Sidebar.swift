@@ -45,16 +45,24 @@ struct Sidebar: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Button {
-                model.copyAgentGuide()
-            } label: {
-                Label("Copy agent instructions", systemImage: "doc.on.doc")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                if !model.isTutorial {
+                    SettingsLink {
+                        Label("Notifications…", systemImage: "bell")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.quiet).padding(.horizontal, 10).padding(.top, 8)
+                }
+                Button {
+                    model.copyAgentGuide()
+                } label: {
+                    Label("Copy agent instructions", systemImage: "doc.on.doc")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.quiet)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .help("Paste these into an agent's instructions so it submits work here.")
             }
-            .buttonStyle(.quiet)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .help("Paste these into an agent's instructions so it submits work here.")
         }
     }
 }
