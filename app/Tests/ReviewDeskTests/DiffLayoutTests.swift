@@ -12,12 +12,20 @@ final class DiffLayoutTests: XCTestCase {
         lines[70] = "let line70 = 700;"
         return lines.joined(separator: "\n") + "\n"
     }
+    private func context(_ range: Range<Int>) -> String {
+        baseLines[range].map { " \($0)\n" }.joined()
+    }
+    // Built in steps: one long `+` chain is too slow for the compiler on CI.
     private var patch: String {
-        "@@ -37,7 +37,8 @@\n" + baseLines[36..<39].map { " \($0)\n" }.joined()
-            + "-let line40 = 40;\n+let line40 = 400;\n+let inserted = true;\n"
-            + baseLines[40..<43].map { " \($0)\n" }.joined()
-            + "@@ -67,7 +68,7 @@\n" + baseLines[66..<69].map { " \($0)\n" }.joined()
-            + "-let line70 = 70;\n+let line70 = 700;\n" + baseLines[70..<73].map { " \($0)\n" }.joined()
+        var text = "@@ -37,7 +37,8 @@\n"
+        text += context(36..<39)
+        text += "-let line40 = 40;\n+let line40 = 400;\n+let inserted = true;\n"
+        text += context(40..<43)
+        text += "@@ -67,7 +68,7 @@\n"
+        text += context(66..<69)
+        text += "-let line70 = 70;\n+let line70 = 700;\n"
+        text += context(70..<73)
+        return text
     }
 
     func testExpansionPreservesEveryLineAndCoordinateAcrossMultipleHunks() throws {
