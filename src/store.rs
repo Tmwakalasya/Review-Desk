@@ -243,18 +243,40 @@ pub struct ReviewSummary {
 
 /// `REVIEW_DESK_DB` if set, otherwise the platform's application data folder.
 pub fn default_path() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("REVIEW_DESK_DB") {
-        return Ok(PathBuf::from(path));
+    resolve_default_path(
+        std::env::var_os("REVIEW_DESK_DB").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty()),
+        cfg!(target_os = "macos"),
+        cfg!(target_os = "windows"),
+    )
+}
+
+fn resolve_default_path(
+    explicit: Option<PathBuf>,
+    home: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    is_macos: bool,
+    is_windows: bool,
+) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        return Ok(path);
     }
-    let home = PathBuf::from(
-        std::env::var_os("HOME")
-            .ok_or("HOME is not set. Set REVIEW_DESK_DB to a database file.")?,
-    );
-    Ok(if cfg!(target_os = "macos") {
+    if is_windows {
+        return Ok(local_app_data
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or("LOCALAPPDATA is not set. Set REVIEW_DESK_DB to a database file.")?
+            .join("Review Desk/reviews.db"));
+    }
+    let home = home.ok_or("HOME is not set. Set REVIEW_DESK_DB to a database file.")?;
+    Ok(if is_macos {
         home.join("Library/Application Support/Review Desk/reviews.db")
     } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
+        xdg_data_home
             .unwrap_or_else(|| home.join(".local/share"))
             .join("review-desk/reviews.db")
     })
@@ -858,4 +880,61 @@ fn load_comments(conn: &Connection, round_id: i64) -> Result<Vec<Comment>> {
         });
     }
     Ok(comments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_default_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn explicit_database_override_wins_without_platform_directories() {
+        let path = PathBuf::from("custom/reviews.db");
+        assert_eq!(
+            resolve_default_path(Some(path.clone()), None, None, None, false, true).unwrap(),
+            path
+        );
+    }
+
+    #[test]
+    fn windows_default_uses_local_app_data() {
+        // This tests the Windows branch of the resolver on every host. Native
+        // Windows execution is still required to validate the target cfg and
+        // the value supplied by the Windows environment.
+        let local_app_data = PathBuf::from(r"C:\Users\Reviewer\AppData\Local");
+        assert_eq!(
+            resolve_default_path(None, None, None, Some(local_app_data.clone()), false, true,)
+                .unwrap(),
+            local_app_data.join("Review Desk/reviews.db")
+        );
+    }
+
+    #[test]
+    fn macos_default_keeps_application_support_location() {
+        assert_eq!(
+            resolve_default_path(
+                None,
+                Some(PathBuf::from("/Users/reviewer")),
+                None,
+                None,
+                true,
+                false,
+            )
+            .unwrap(),
+            PathBuf::from("/Users/reviewer/Library/Application Support/Review Desk/reviews.db")
+        );
+    }
+
+    #[test]
+    fn default_resolution_fails_without_usable_user_directory() {
+        let error = resolve_default_path(None, None, None, None, false, true).unwrap_err();
+        assert!(error.to_string().contains("LOCALAPPDATA"));
+
+        let error =
+            resolve_default_path(None, None, None, Some(PathBuf::new()), false, true).unwrap_err();
+        assert!(error.to_string().contains("LOCALAPPDATA"));
+
+        let error = resolve_default_path(None, None, None, None, true, false).unwrap_err();
+        assert!(error.to_string().contains("HOME"));
+    }
 }
