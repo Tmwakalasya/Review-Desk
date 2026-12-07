@@ -31,8 +31,9 @@ loop between you and the agent; the pull request is for your team.
 ## Install
 
 **Download:** the [latest release](https://github.com/Tmwakalasya/Review-Desk/releases/latest)
-has the app and the `review-desk` command for Apple silicon Macs (macOS 15+). It
-isn't signed yet, so right-click the app and choose Open the first time.
+has the app and the `review-desk` command for Apple silicon Macs (macOS 15+).
+The app is signed with Developer ID and notarized by Apple. Move it to Applications and open it;
+follow `INSTALL.txt` in the download to put the CLI on your PATH.
 
 **Build from source:** requires macOS 15+, Rust, Cargo, Git, and the Xcode
 command-line tools.
@@ -192,7 +193,7 @@ working copy, still available as `review-desk report <repository>`.
   files stored through Git LFS or with line-ending conversion show raw
   differences.
 
-- The app is built locally and not notarized; it is not yet distributed.
+- The download supports Apple silicon Macs only; no Intel build yet.
 - Diffs are unified only; no side-by-side view or expandable context yet, though
   each round stores the full text needed for both.
 - No MCP server yet; agents use the CLI.

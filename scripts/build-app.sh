@@ -9,9 +9,12 @@ swift build --package-path "$root/app" -c release
 bin=$(swift build --package-path "$root/app" -c release --show-bin-path)
 
 app="$root/build/Review Desk.app"
+# Assemble from scratch so no stale file from an older build ends up signed (or unsigned).
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/ReviewDesk" "$app/Contents/MacOS/ReviewDesk"
-cp "$root/target/release/review-desk" "$app/Contents/Resources/review-desk"
+# Executables in a signed bundle belong in Contents/MacOS.
+cp "$root/target/release/review-desk" "$app/Contents/MacOS/review-desk"
 cp "$root/app/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -22,7 +25,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>ReviewDesk</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleIdentifier</key><string>dev.reviewdesk.ReviewDesk</string>
+    <key>CFBundleIdentifier</key><string>io.github.tmwakalasya.ReviewDesk</string>
     <key>CFBundleName</key><string>Review Desk</string>
     <key>CFBundleDisplayName</key><string>Review Desk</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -34,5 +37,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# Ad-hoc signature for local runs; scripts/package.sh re-signs with a Developer ID.
 codesign --force --sign - "$app" >/dev/null 2>&1
 echo "$app"
