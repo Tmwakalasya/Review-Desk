@@ -16,6 +16,7 @@ cp "$bin/ReviewDesk" "$app/Contents/MacOS/ReviewDesk"
 # Executables in a signed bundle belong in Contents/MacOS.
 cp "$root/target/release/review-desk" "$app/Contents/MacOS/review-desk"
 cp "$root/app/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+cp -R "$bin/ReviewDesk_ReviewDesk.bundle" "$app/Contents/Resources/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

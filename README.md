@@ -47,7 +47,7 @@ The app is signed with Developer ID and notarized by Apple.
    preview and apply the instruction changes.
 4. Paste the handoff prompt into a fresh agent session in that project and give
    it a task. Its submission will appear in your inbox.
-5. Enable **Review Desk → Settings → Notify me when a review is ready** if you
+5. Enable **Review Desk → Settings → Notifications → Notify me when a review is ready** if you
    want macOS alerts. The Dock badge counts reviews awaiting your decision.
 
 The app includes the CLI and configures its path for your agent. Manual PATH
@@ -113,9 +113,10 @@ open -n "build/Review Desk.app" --args --db "$trial_dir/reviews.db"
 
 ### Notifications and Dock badge
 
-Open **Review Desk → Settings** or **Notifications…** in the inbox to enable
-macOS notifications. New reviews and revisions produce an alert with the agent,
-project, and title; clicking it opens the review. The initial inbox load is quiet,
+Open **Review Desk → Settings → Notifications**, or use **Settings…** in the
+inbox and select **Notifications**, to enable macOS notifications. New reviews
+and revisions produce an alert with the agent, project, and title; clicking it
+opens the review. The initial inbox load is quiet,
 so reopening the app does not replay old submissions. Notification delivery also
 depends on your macOS notification settings and Focus mode.
 
@@ -129,6 +130,21 @@ its Dock icon to reopen it. **Quit (⌘Q)** stops notifications until the app is
 opened again; this version does not launch automatically at login.
 
 ## The Mac app
+
+**New in 0.5.0:** syntax highlighting and **Settings → Appearance** with System, Studio
+(light), and Midnight (dark). The choice persists, and highlighting can be
+turned off independently. Common source languages are detected by filename;
+unknown languages, files over 256 KiB, and lines over 10,000 UTF-16 code units
+stay plain text. Highlighting uses the full stored before/after versions, including
+when comparing review rounds. It runs locally using bundled highlight.js 11.12.0
+([license and source](app/Sources/ReviewDesk/Resources/Syntax/README.txt)).
+
+Use **Unified / Side by side** controls above each diff, with
+the layout choice remembered. Narrow panes show a unified diff until there is
+room for both versions. **Show more lines** reveals up to 20 unchanged lines at
+a time from the stored snapshot; **Collapse context** hides them again. Comments
+retain their original version and line number, including on revealed context.
+These controls work for both full diffs and comparisons between review rounds.
 
 Three columns: the inbox (grouped by who has to act next), the review (request,
 what to look for, the agent's summary, rounds, files), and the diff.
@@ -236,8 +252,8 @@ One SQLite file shared by the CLI, agents, and the Mac app:
 ## Contributing and checks
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, development data, and the review
-invariants. CI checks pull requests on Linux and macOS, including native app tests
-and a Mac app build.
+invariants. CI checks Rust on Linux, macOS, and Windows, plus native Mac app tests
+and builds for the Mac app and Windows preview.
 
 ```sh
 make build
@@ -246,8 +262,9 @@ make check-app # native app tests (macOS)
 ```
 
 Tests create and remove disposable Git repositories and databases.
-Dependencies: `rusqlite` (bundled SQLite), `similar` (diffs between rounds),
-`serde` and `serde_json`.
+Rust dependencies: `rusqlite` (bundled SQLite), `similar` (diffs between rounds),
+`serde` and `serde_json`. The Mac app bundles highlight.js and runs it through
+the system JavaScriptCore framework.
 
 ## Read the code in this order
 
@@ -283,8 +300,9 @@ working copy, still available as `review-desk report <repository>`.
   differences.
 
 - The download supports Apple silicon Macs only; no Intel build yet.
-- The Mac app uses its native unified presentation. The Windows desktop app
-  supports unified and side-by-side diff views.
+- The macOS and Windows apps support unified and side-by-side diff views.
+- The published macOS download is signed and notarized; Windows installer
+  artifacts remain unsigned.
 - No MCP server yet; agents use the CLI.
 - Review Desk does not run your project's tests or record their results.
 - Up to 300 files per round; Git output is capped at 8 MiB per command.

@@ -1,6 +1,6 @@
 [package]
 name = "review-desk"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Review the work coding agents hand you, and send feedback back to them"
 

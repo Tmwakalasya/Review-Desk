@@ -28,10 +28,10 @@
         <a class="nav-link" href="#how">How it works</a>
         <a class="nav-link" href="#agents">For agents</a>
         <a class="nav-link" href="#install">Install</a>
-        <a class="nav-github" href="https://github.com/Tmwakalasya/Review-Desk">
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-          GitHub
+        <a class="nav-link nav-icon" href="https://github.com/Tmwakalasya/Review-Desk" aria-label="GitHub">
+          <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
         </a>
+        <a class="nav-download" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download</a>
       </nav>
     </div>
   </header>
@@ -43,18 +43,20 @@
         <h1>Code review for your&nbsp;coding&nbsp;agents.</h1>
         <p class="lede">When Claude Code, Codex, or any other agent finishes a task, it submits the work for review instead of just saying it's done. You comment on lines, then approve it or send it back. The agent fixes what you flagged and resubmits, and you see only what changed since your last look.</p>
         <div class="actions">
-          <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk">View on GitHub <span class="arrow" aria-hidden="true">→</span></a>
-          <a class="button" href="#how">How it works</a>
+          <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="button" href="https://github.com/Tmwakalasya/Review-Desk">View on GitHub</a>
         </div>
-        <p class="fine">Runs on your Mac. Reads your repository and never changes it.</p>
+        <p class="fine">macOS 15 or later on Apple silicon. Signed and notarized. Reads your repository and never changes it.</p>
       </div>
       <div class="hero-stage">
         <div class="band" aria-hidden="true"></div>
         <div class="wrap wide">
           <figure class="shot">
             <picture>
-              <source srcset="assets/hero-dark.jpg" media="(prefers-color-scheme: dark)">
-              <img src="assets/hero-light.jpg" width="2400" height="1476" alt="The Review Desk app: an inbox of reviews on the left, the request and the agent's summary for round 2 in the middle, and on the right only the lines that changed since round 1, with the reviewer's earlier comment placed above the fix.">
+              <source srcset="assets/interdiff-dark.jpg" media="(max-width: 720px) and (prefers-color-scheme: dark)" width="1704" height="990">
+              <source srcset="assets/interdiff-light.jpg" media="(max-width: 720px)" width="1704" height="990">
+              <source srcset="assets/hero-dark.jpg" media="(prefers-color-scheme: dark)" width="2400" height="1476">
+              <img src="assets/hero-light.jpg" width="2400" height="1476" alt="The Review Desk app: an inbox of reviews on the left, the request and the agent's summary for round 2 in the middle, and on the right only the lines that changed since round 1, syntax highlighted, with the reviewer's earlier comment placed above the fix.">
             </picture>
           </figure>
         </div>
@@ -134,7 +136,7 @@
         <figure class="shot crop">
           <picture>
             <source srcset="assets/comment-crop-dark.jpg" media="(prefers-color-scheme: dark)">
-            <img src="assets/comment-crop-light.jpg" width="1618" height="560" loading="lazy" alt="A diff of src/badge.ts with a comment under line 4: Add a test for exactly 99 and 100, the edges of the cap.">
+            <img src="assets/comment-crop-light.jpg" width="1704" height="640" loading="lazy" alt="A diff of src/badge.ts with a comment under line 4: Add a test for exactly 99 and 100, the edges of the cap.">
           </picture>
         </figure>
       </div>
@@ -192,19 +194,44 @@ When every item is addressed, submit from the repository:
         <figure class="shot crop">
           <picture>
             <source srcset="assets/interdiff-dark.jpg" media="(prefers-color-scheme: dark)">
-            <img src="assets/interdiff-light.jpg" width="1618" height="820" loading="lazy" alt="Changes in src/rooms.ts since round 1: the removed line with a cast, the reviewer's round 1 comment about it, and the replacement line without the cast.">
+            <img src="assets/interdiff-light.jpg" width="1704" height="990" loading="lazy" alt="Changes in src/rooms.ts since round 1: the removed line with a cast, the reviewer's round 1 comment about it, and the replacement line without the cast.">
           </picture>
         </figure>
       </div>
     </section>
 
-    <section class="section">
+    <section class="section diff-view">
       <div class="wrap">
+        <div class="split heading-split">
+          <div>
+            <p class="eyebrow">Reading the diff</p>
+            <h2>Syntax highlighting and side-by-side diffs.</h2>
+          </div>
+          <ul class="facts">
+            <li><strong>Unified or side by side.</strong> Switch above any diff, including comparisons between rounds. The choice is remembered.</li>
+            <li><strong>Highlighted by file name.</strong> Common languages are colored on your Mac with a bundled copy of highlight.js. Very large files stay plain text.</li>
+            <li><strong>More context when you need it.</strong> Show more lines reveals unchanged code around a change, 20 lines at a time.</li>
+            <li><strong>Studio and Midnight.</strong> Light and dark appearances, or follow your Mac.</li>
+          </ul>
+        </div>
+        <figure class="shot crop wide-shot">
+          <picture>
+            <source srcset="assets/side-by-side-dark.jpg" media="(prefers-color-scheme: dark)">
+            <img src="assets/side-by-side-light.jpg" width="1800" height="776" loading="lazy" alt="Round 1 and round 2 of src/rooms.ts side by side, syntax highlighted, with the reviewer's comment under the changed line and a control to show 20 more unchanged lines.">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section tinted">
+      <div class="wrap">
+        <p class="eyebrow">Details</p>
+        <h2 class="wide">Local, read-only, keyboard first.</h2>
         <div class="cards">
           <div class="card">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 2.5h5L16 13h5M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5l2.5-8Z"/></svg>
             <h3>One inbox for every agent</h3>
-            <p>Claude Code, Codex, or anything else that can run a command. Reviews are grouped by who has to act next: you, or the agent.</p>
+            <p>Reviews are grouped by who has to act next: you, or the agent. Optional notifications and a Dock badge tell you when an agent is waiting.</p>
           </div>
           <div class="card">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -219,19 +246,19 @@ When every item is addressed, submit from the repository:
           <div class="card">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg>
             <h3>Keyboard first</h3>
-            <p>Every action has a menu item and a shortcut, from moving between files to approving a round.</p>
+            <p>Moving between files, marking them viewed, commenting, requesting changes and approving all have shortcuts.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="agents" class="section tinted">
+    <section id="agents" class="section">
       <div class="wrap split agents">
         <div class="copy">
           <p class="eyebrow">For agents</p>
           <h2>Tell your agent once.</h2>
-          <p>Choose <strong>Review → Set Up Project</strong>, select a Git folder and your agent, and preview the instruction changes before applying them. The app includes the CLI and configures its path for you.</p>
-          <p>Then paste the handoff prompt into a fresh agent session. For terminal setup, run <code>review-desk init</code>. The guide below is also available for manual configuration.</p>
+          <p>In the app, choose <strong>Set up my project</strong>. Pick a Git folder and Claude Code, Codex or both, check the preview of the instruction file, and apply it. The app brings its own copy of the <code>review-desk</code> command, so there is nothing to install on your PATH.</p>
+          <p>From a terminal, <code>review-desk init</code> does the same. For any other agent, add this guide to its instructions.</p>
         </div>
         <div class="codeblock">
           <button class="copy-button" type="button" data-copy="guide">Copy</button>
@@ -268,25 +295,41 @@ you started from. Later rounds reuse the first round's base.</pre>
       </div>
     </section>
 
-    <section id="install" class="section">
-      <div class="wrap narrow">
-        <p class="eyebrow">Install</p>
-        <h2>Download it, or build it.</h2>
-        <p>Review Desk needs macOS 15 or later. The download has the app and the <code>review-desk</code> command; <code>INSTALL.txt</code> inside says where each goes.</p>
-        <div class="actions left">
-          <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac (Apple silicon) <span class="arrow" aria-hidden="true">→</span></a>
+    <section id="install" class="section tinted">
+      <div class="wrap split install">
+        <div class="copy">
+          <p class="eyebrow">Install</p>
+          <h2>Download it, or build it.</h2>
+          <p>Review Desk needs macOS 15 or later on an Apple silicon Mac. The download is signed with Developer ID and notarized by Apple, and includes the <code>review-desk</code> command.</p>
+          <div class="actions left">
+            <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac <span class="arrow" aria-hidden="true">→</span></a>
+          </div>
+          <ol class="install-steps">
+            <li>Unzip it, move <strong>Review Desk.app</strong> to Applications, and open it.</li>
+            <li>Choose <strong>Try a sample review</strong> to practice on a sample project. No agent or account needed.</li>
+            <li>Choose <strong>Set up my project</strong>, then give your agent a task. Its work appears in your inbox.</li>
+          </ol>
+          <p class="fine">To get an alert when an agent submits, turn on notifications in <strong>Review Desk → Settings</strong>.</p>
         </div>
-        <p class="fine">Signed with Developer ID and notarized by Apple. Move the app to Applications and open it. Try the sample review, then choose <strong>Set up my project</strong>. Enable review notifications in Settings; the Dock badge counts reviews waiting for your decision.</p>
-        <p class="fine">To build it yourself instead, you need Rust, Git and the Xcode command-line tools:</p>
+        <figure class="shot crop">
+          <picture>
+            <source srcset="assets/welcome-dark.jpg" media="(prefers-color-scheme: dark)">
+            <img src="assets/welcome-light.jpg" width="1400" height="715" loading="lazy" alt="The Review Desk welcome screen, with buttons to try a sample review or set up a project.">
+          </picture>
+        </figure>
+      </div>
+      <div class="wrap build">
+        <h3>Build from source</h3>
+        <p>You need Rust, Git and the Xcode command-line tools.</p>
         <div class="codeblock">
-          <button class="copy-button" type="button" data-copy="install">Copy</button>
+          <button class="copy-button" type="button" data-copy="install-code">Copy</button>
 <pre id="install-code"><span class="c-cmd">git clone</span> https://github.com/Tmwakalasya/Review-Desk.git
 <span class="c-cmd">cd</span> Review-Desk
 <span class="c-cmd">cargo fetch</span> --locked    <span class="c-dim"># download the pinned Rust dependencies</span>
-<span class="c-cmd">make</span> app                 <span class="c-dim"># builds build/Review Desk.app</span>
-<span class="c-cmd">make</span> demo                <span class="c-dim"># opens the app on sample reviews</span></pre>
+<span class="c-cmd">make</span> app                <span class="c-dim"># builds build/Review Desk.app</span>
+<span class="c-cmd">make</span> demo               <span class="c-dim"># opens the app on sample reviews</span></pre>
         </div>
-        <p class="fine">Your real reviews live in <code>~/Library/Application Support/Review Desk/reviews.db</code>. The demo uses its own throwaway database.</p>
+        <p class="fine">Your reviews live in <code>~/Library/Application Support/Review Desk/reviews.db</code>. The demo uses its own throwaway database.</p>
       </div>
     </section>
   </main>
@@ -295,6 +338,7 @@ you started from. Later rounds reuse the first round's base.</pre>
     <div class="wrap footer-inner">
       <span class="brand small"><img src="assets/icon-64.png" alt="" width="20" height="20">Review Desk</span>
       <span>Built by <a class="author" href="https://github.com/Tmwakalasya">Tuntufye Mwakalasya</a> with Rust and SwiftUI</span>
+      <span><a href="https://github.com/Tmwakalasya/Review-Desk/releases">Releases</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/LICENSE">MIT License</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk">GitHub</a></span>
     </div>
@@ -307,9 +351,8 @@ you started from. Later rounds reuse the first round's base.</pre>
     }
     document.querySelectorAll('[data-copy]').forEach((button) => {
       button.addEventListener('click', async () => {
-        const id = button.dataset.copy === 'install' ? 'install-code' : button.dataset.copy;
         try {
-          await navigator.clipboard.writeText(document.getElementById(id).innerText);
+          await navigator.clipboard.writeText(document.getElementById(button.dataset.copy).innerText);
           button.textContent = 'Copied';
         } catch {
           button.textContent = 'Select the text to copy';

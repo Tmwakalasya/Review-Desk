@@ -48,7 +48,7 @@ struct Sidebar: View {
             VStack(alignment: .leading, spacing: 2) {
                 if !model.isTutorial {
                     SettingsLink {
-                        Label("Notifications…", systemImage: "bell")
+                        Label("Settings…", systemImage: "gearshape")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.quiet).padding(.horizontal, 10).padding(.top, 8)
                 }

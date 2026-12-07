@@ -73,14 +73,15 @@ p code { padding: 1px 5px; border-radius: 5px; background: var(--accent-soft); c
 .nav nav { display: flex; align-items: center; gap: 28px; font-size: 14.5px; }
 .nav-link { color: var(--ink-2); text-decoration: none; transition: color 0.15s; }
 .nav-link:hover { color: var(--ink); }
-.nav-github {
-  display: inline-flex; align-items: center; gap: 7px;
-  padding: 7px 14px; border-radius: 999px;
-  border: 1px solid var(--rule); background: var(--surface);
-  font-weight: 550; text-decoration: none;
-  transition: border-color 0.15s;
+.nav-icon { display: inline-flex; align-items: center; }
+.nav-download {
+  display: inline-flex; align-items: center;
+  padding: 7px 16px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-ink);
+  font-weight: 600; text-decoration: none;
+  transition: filter 0.15s;
 }
-.nav-github:hover { border-color: var(--ink-3); }
+.nav-download:hover { filter: brightness(1.06); }
 
 /* Hero */
 .hero { padding-top: 96px; overflow: hidden; }
@@ -157,6 +158,7 @@ h2 {
   font-weight: 680;
   max-width: 20ch;
 }
+h2.wide { max-width: none; }
 h3 { margin: 0; font-size: 18px; letter-spacing: -0.01em; font-weight: 650; }
 .copy p:not(.eyebrow), .narrow > p:not(.eyebrow), .step p, .card p { color: var(--ink-2); }
 .copy p:not(.eyebrow) { margin: 18px 0 0; }
@@ -259,7 +261,7 @@ kbd {
 .t-cmd { color: var(--code-str); }
 
 /* Why not a pull request */
-.why { padding-top: 40px; }
+.why { padding-top: 40px; padding-bottom: 24px; }
 .cards.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 44px; }
 .why .card p { font-size: 15.5px; }
 .aside { margin: 28px 0 0; max-width: 760px; color: var(--ink-2); font-size: 16px; }
@@ -273,6 +275,37 @@ kbd {
 }
 .card h3 { font-size: 16.5px; }
 .card p { margin: 8px 0 0; font-size: 15px; line-height: 1.55; }
+h2 + .cards { margin-top: 44px; }
+
+/* Reading the diff */
+.heading-split { align-items: end; }
+.facts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 32px; }
+.facts li { color: var(--ink-2); font-size: 15.5px; line-height: 1.55; }
+.facts strong { display: block; margin-bottom: 2px; color: var(--ink); font-weight: 650; }
+.wide-shot { margin-top: 56px; }
+
+/* Install */
+.split.install { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 64px; }
+.copy p.fine { color: var(--ink-3); font-size: 14px; }
+.install-steps { list-style: none; counter-reset: step; margin: 28px 0 0; padding: 0; }
+.install-steps li {
+  counter-increment: step;
+  position: relative;
+  padding: 0 0 0 40px; margin-top: 14px;
+  color: var(--ink-2); font-size: 16px;
+}
+.install-steps li::before {
+  content: counter(step);
+  position: absolute; left: 0; top: 1px;
+  display: grid; place-items: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 13px; font-weight: 700;
+}
+.install-steps strong, .copy strong { color: var(--ink); }
+.build { margin-top: 88px; padding-top: 56px; border-top: 1px solid var(--rule); }
+.build > p:not(.fine) { margin: 8px 0 0; color: var(--ink-2); }
+.build .codeblock { margin-top: 22px; }
 
 /* Code blocks with a copy button */
 .codeblock {
@@ -296,8 +329,6 @@ kbd {
   cursor: pointer;
 }
 .copy-button:hover { background: rgba(255, 255, 255, 0.12); }
-.narrow h2 { max-width: none; }
-.narrow > p:not(.eyebrow) { margin: 18px 0 0; }
 
 /* Footer */
 .footer { border-top: 1px solid var(--rule); padding: 36px 0 48px; color: var(--ink-3); font-size: 14px; }
@@ -311,7 +342,8 @@ kbd {
 
 @media (max-width: 1000px) {
   .cards, .cards.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .split, .split.reverse, .split.agents { grid-template-columns: minmax(0, 1fr); gap: 44px; }
+  .split, .split.reverse, .split.agents, .split.install { grid-template-columns: minmax(0, 1fr); gap: 44px; }
+  .heading-split { gap: 32px; }
   .split.reverse .copy { order: 0; }
   h2 { max-width: none; }
 }
@@ -323,7 +355,10 @@ kbd {
   h1 { font-size: clamp(34px, 9.4vw, 44px); max-width: none; }
   .hero-stage { margin-top: 48px; padding-bottom: 64px; }
   .section { padding: 80px 0; }
-  .steps, .cards, .cards.three { grid-template-columns: minmax(0, 1fr); }
+  .steps, .cards, .cards.three, .facts { grid-template-columns: minmax(0, 1fr); }
+  .nav nav { gap: 16px; }
+  .wide-shot { margin-top: 40px; }
+  .build { margin-top: 64px; padding-top: 40px; }
   .step { padding: 22px; }
   .shot { border-radius: 8px; }
   .codeblock pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

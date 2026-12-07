@@ -17,6 +17,7 @@ let package = Package(
             name: "ReviewDesk",
             dependencies: ["CReviewDesk"],
             path: "Sources/ReviewDesk",
+            resources: [.copy("Resources")],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .unsafeFlags(["-L", "\(repositoryRoot)/target/release"]),
