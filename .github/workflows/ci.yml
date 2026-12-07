@@ -65,6 +65,10 @@ jobs:
 
       - name: Test the native app against the Rust core
         run: make check-app
+        timeout-minutes: 12
+        env:
+          # Print each test as it runs, so a hang shows which test it was.
+          NSUnbufferedIO: 'YES'
 
       - name: Build the local app bundle
         run: make app
