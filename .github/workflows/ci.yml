@@ -114,16 +114,20 @@ jobs:
           node-version: 22
 
       - name: Install frontend tooling
-        run: npm install --prefix web
+        working-directory: web
+        run: npm install
 
       - name: Type-check frontend
-        run: npm run typecheck --prefix web
+        working-directory: web
+        run: npm run typecheck
 
       - name: Build frontend
-        run: npm run build --prefix web
+        working-directory: web
+        run: npm run build
 
       - name: Test frontend transformations
-        run: npm test --prefix web
+        working-directory: web
+        run: npm test
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
