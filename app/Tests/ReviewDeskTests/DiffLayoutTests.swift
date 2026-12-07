@@ -247,12 +247,18 @@ final class DiffReviewTests: XCTestCase {
             let local = NSPoint(x: point.x, y: view.isFlipped ? point.y : view.bounds.height - point.y)
             XCTAssertNotNil(view.hitTest(local), label)
             let location = view.convert(local, to: nil)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-                window.sendEvent(event)
             }
+            // A control that tracks the mouse reads the mouse-up from the event
+            // queue while it handles the mouse-down. Queue it first so tracking
+            // always ends, and deliver it directly if nothing took it.
+            NSApp.postEvent(try event(.leftMouseUp), atStart: false)
+            window.sendEvent(try event(.leftMouseDown))
+            let pending = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
+            if let pending { window.sendEvent(pending) }
         }
         func draftFrame() throws -> NSRect {
             func textViews(_ node: NSView) -> [NSTextView] {
