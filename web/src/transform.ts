@@ -25,7 +25,7 @@ export function parsePatch(patch: string): DiffRow[] {
   const rows: DiffRow[] = [];
   for (const raw of patch.split("\n")) {
     if (raw.startsWith("@@ ")) {
-      const match = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      const match = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
       if (match) {
         oldLine = Number(match[1]);
         newLine = Number(match[2]);
@@ -34,7 +34,13 @@ export function parsePatch(patch: string): DiffRow[] {
       rows.push({ kind: "hunk", text: raw });
       continue;
     }
-    if (!inHunk || raw.startsWith("diff --git ") || raw.startsWith("--- ") || raw.startsWith("+++ ")) continue;
+    if (
+      !inHunk ||
+      raw.startsWith("diff --git ") ||
+      raw.startsWith("--- ") ||
+      raw.startsWith("+++ ") ||
+      raw === "\\ No newline at end of file"
+    ) continue;
     const marker = raw[0] ?? " ";
     if (marker === "+") rows.push({ kind: "added", newLine: newLine++, text: raw.slice(1) });
     else if (marker === "-") rows.push({ kind: "removed", oldLine: oldLine++, text: raw.slice(1) });

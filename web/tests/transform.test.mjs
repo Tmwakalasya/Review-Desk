@@ -17,3 +17,23 @@ test("parsePatch preserves line coordinates and diff kinds", () => {
     { kind: "context", oldLine: 3, newLine: 3, text: "same" },
   ]);
 });
+
+test("parsePatch handles mixed hunks, non-1 starts, and no-newline notices", () => {
+  assert.deepEqual(parsePatch([
+    "diff --git a/file b/file",
+    "--- a/file",
+    "+++ b/file",
+    "@@ -10,3 +20,4 @@ context",
+    " context",
+    "-old",
+    "+new",
+    "+another",
+    "\\ No newline at end of file",
+  ].join("\n")), [
+    { kind: "hunk", text: "@@ -10,3 +20,4 @@ context" },
+    { kind: "context", oldLine: 10, newLine: 20, text: "context" },
+    { kind: "removed", oldLine: 11, text: "old" },
+    { kind: "added", newLine: 21, text: "new" },
+    { kind: "added", newLine: 22, text: "another" },
+  ]);
+});
