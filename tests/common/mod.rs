@@ -62,6 +62,10 @@ impl Repository {
         fs::write(self.0.join(name), content).unwrap();
     }
 
+    pub fn helper_marker(&self) -> PathBuf {
+        self.0.join(".git/helper-was-run")
+    }
+
     pub fn commit(&self) {
         self.git(&["add", "."]);
         self.git(&["commit", "--quiet", "-m", "test fixture"]);
@@ -81,13 +85,15 @@ impl Drop for Repository {
 
 #[cfg(unix)]
 pub fn configure_unsafe_helpers(repo: &Repository) {
-    repo.git(&[
-        "config",
-        "diff.unsafe.textconv",
-        "sh -c 'touch helper-was-run'",
-    ]);
-    repo.git(&["config", "diff.external", "sh -c 'touch helper-was-run'"]);
-    repo.git(&["config", "core.fsmonitor", "sh -c 'touch helper-was-run'"]);
+    let command = unix_helper_command();
+    repo.git(&["config", "diff.unsafe.textconv", command]);
+    repo.git(&["config", "diff.external", command]);
+    repo.git(&["config", "core.fsmonitor", command]);
+}
+
+#[cfg(unix)]
+fn unix_helper_command() -> &'static str {
+    "sh -c 'touch .git/helper-was-run'"
 }
 
 #[cfg(windows)]
@@ -102,4 +108,28 @@ pub fn configure_unsafe_helpers(repo: &Repository) {
     repo.git(&["config", "diff.unsafe.textconv", helper]);
     repo.git(&["config", "diff.external", helper]);
     repo.git(&["config", "core.fsmonitor", helper]);
+}
+
+#[cfg(unix)]
+pub fn invoke_unsafe_helper(repo: &Repository) {
+    let status = Command::new("sh")
+        .args(["-c", unix_helper_command()])
+        .current_dir(&repo.0)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the configured Unix helper did not run");
+}
+
+#[cfg(windows)]
+pub fn invoke_unsafe_helper(repo: &Repository) {
+    let helper = repo.0.join(".git/unsafe-helper.cmd");
+    let status = Command::new("cmd")
+        .args(["/C", helper.to_str().unwrap()])
+        .current_dir(&repo.0)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "the configured Windows helper did not run"
+    );
 }
