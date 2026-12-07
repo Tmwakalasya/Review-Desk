@@ -94,7 +94,11 @@ fn existing_review_desk_references_are_preserved_and_setup_is_repeatable() {
             let instructions = plan
                 .steps
                 .iter()
-                .find(|step| step.path.ends_with("/AGENTS.md"))
+                .find(|step| {
+                    std::path::Path::new(&step.path)
+                        .file_name()
+                        .is_some_and(|name| name == "AGENTS.md")
+                })
                 .unwrap();
             let expected = instructions.after.as_ref().unwrap();
             assert!(expected.starts_with(original));
@@ -165,7 +169,13 @@ fn bundled_cli_path_is_quoted_and_only_the_selected_agent_file_is_changed() {
     let plan = init::preview(&repo.0, Agent::Claude, command.to_str().unwrap(), false).unwrap();
     init::apply(&plan).unwrap();
     let text = fs::read_to_string(repo.0.join("CLAUDE.md")).unwrap();
+    #[cfg(unix)]
     assert!(text.contains("Review Desk'\"'\"'s CLI' submit"));
+    #[cfg(windows)]
+    assert!(text.contains(&format!(
+        "& '{}' submit",
+        command.to_str().unwrap().replace('\'', "''")
+    )));
     assert!(!repo.0.join("AGENTS.md").exists());
     let again = init::preview(&repo.0, Agent::Claude, command.to_str().unwrap(), false).unwrap();
     assert!(again.steps.iter().all(|s| s.after.is_none()));
@@ -193,9 +203,21 @@ fn app_generated_command_submits_to_the_same_inbox_even_without_agent_environmen
         .next()
         .unwrap()
         .trim();
+    #[cfg(unix)]
     let output = Command::new("/bin/sh")
         .args([
             "-c",
+            &format!("{command} submit --title 'First connected review'"),
+        ])
+        .current_dir(&repo.0)
+        .env_remove("REVIEW_DESK_DB")
+        .output()
+        .unwrap();
+    #[cfg(windows)]
+    let output = Command::new("pwsh")
+        .args([
+            "-NoProfile",
+            "-Command",
             &format!("{command} submit --title 'First connected review'"),
         ])
         .current_dir(&repo.0)

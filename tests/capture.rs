@@ -1,6 +1,6 @@
 mod common;
 
-use common::Repository;
+use common::{Repository, configure_unsafe_helpers, invoke_unsafe_helper};
 use review_desk::{git, report};
 use std::fs;
 use std::process::Command;
@@ -100,6 +100,7 @@ fn handles_unborn_branch_binary_large_and_empty_files() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn preserves_rename_and_literal_pathspec_names() {
     let repo = Repository::new();
@@ -122,6 +123,30 @@ fn preserves_rename_and_literal_pathspec_names() {
     let exact = review.files.iter().find(|f| f.path == unusual).unwrap();
     assert!(exact.sections[0].text.contains("+after"));
     assert!(!exact.sections[0].text.contains("unrelated"));
+}
+
+#[test]
+fn supports_windows_valid_unusual_paths() {
+    let repo = Repository::new_named("space and unicode-репо");
+    fs::create_dir(repo.0.join("folder name")).unwrap();
+    repo.write("folder name/naïve file.txt", "before\n");
+    repo.write("-leading-dash.txt", "dash before\n");
+    repo.commit();
+    repo.write("folder name/naïve file.txt", "after\n");
+    repo.write("-leading-dash.txt", "dash after\n");
+    let review = git::capture(&repo.0).unwrap();
+    assert!(
+        review
+            .files
+            .iter()
+            .any(|file| file.path == "folder name/naïve file.txt")
+    );
+    assert!(
+        review
+            .files
+            .iter()
+            .any(|file| file.path == "-leading-dash.txt")
+    );
 }
 
 #[test]
@@ -180,16 +205,32 @@ fn never_executes_repository_diff_helpers() {
     repo.write(".gitattributes", "*.txt diff=unsafe\n");
     repo.commit();
     repo.write("document.txt", "after\n");
-    repo.git(&[
-        "config",
-        "diff.unsafe.textconv",
-        "sh -c 'touch helper-was-run'",
-    ]);
-    repo.git(&["config", "diff.external", "sh -c 'touch helper-was-run'"]);
-    repo.git(&["config", "core.fsmonitor", "sh -c 'touch helper-was-run'"]);
+    configure_unsafe_helpers(&repo);
     let review = git::capture(&repo.0).unwrap();
     assert!(review.files[0].sections[0].text.contains("+after"));
-    assert!(!repo.0.join("helper-was-run").exists());
+    assert!(!repo.helper_marker().exists());
+}
+
+#[test]
+fn configured_repository_helper_positive_control_creates_marker() {
+    let repo = Repository::new();
+    configure_unsafe_helpers(&repo);
+    assert!(!repo.helper_marker().exists());
+    invoke_unsafe_helper(&repo);
+    assert!(repo.helper_marker().exists());
+}
+
+#[test]
+fn missing_git_is_reported_as_a_review_desk_error() {
+    let repo = Repository::new();
+    repo.write("document.txt", "before\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args(["report", repo.0.to_str().unwrap()])
+        .env("PATH", repo.0.to_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("review-desk:"));
 }
 
 #[test]

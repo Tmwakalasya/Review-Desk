@@ -132,20 +132,10 @@ pub fn preview_for_database(
                 .into(),
         );
     }
-    let shell_command = if command == "review-desk" {
-        command.to_owned()
-    } else {
-        format!("'{}'", command.replace('\'', "'\"'\"'"))
-    };
-    let shell_command = if let Some(database) = database {
-        format!(
-            "REVIEW_DESK_DB='{}' {shell_command}",
-            database.replace('\'', "'\"'\"'")
-        )
-    } else {
-        shell_command
-    };
+    let shell_command = setup_command(command, database);
     let guide = AGENT_GUIDE.replace("review-desk ", &format!("{shell_command} "));
+    #[cfg(windows)]
+    let guide = guide.replace(" \\\n", " `\n");
     let mut files = instruction_files(&root, agent, &guide)?;
     if allow_claude {
         let settings = claude_settings()?;
@@ -196,6 +186,36 @@ pub fn preview_for_database(
         command: command.to_owned(),
         allow_claude,
         database: database.map(str::to_owned),
+    })
+}
+
+#[cfg(unix)]
+fn setup_command(command: &str, database: Option<&str>) -> String {
+    let command = if command == "review-desk" {
+        command.to_owned()
+    } else {
+        format!("'{}'", command.replace('\'', "'\"'\"'"))
+    };
+    database.map_or(command.clone(), |database| {
+        format!(
+            "REVIEW_DESK_DB='{}' {command}",
+            database.replace('\'', "'\"'\"'")
+        )
+    })
+}
+
+#[cfg(windows)]
+fn setup_command(command: &str, database: Option<&str>) -> String {
+    let command = if command == "review-desk" {
+        command.to_owned()
+    } else {
+        format!("& '{}'", command.replace('\'', "''"))
+    };
+    database.map_or(command.clone(), |database| {
+        format!(
+            "$env:REVIEW_DESK_DB='{}'; {command}",
+            database.replace('\'', "''")
+        )
     })
 }
 

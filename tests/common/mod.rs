@@ -10,6 +10,10 @@ pub struct Repository(pub PathBuf);
 
 impl Repository {
     pub fn new() -> Self {
+        Self::new_named("")
+    }
+
+    pub fn new_named(name: &str) -> Self {
         // Tests run in parallel threads of one process, and the macOS clock only
         // has microsecond resolution, so a counter keeps every directory unique.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -18,13 +22,14 @@ impl Repository {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "review-desk-test-{}-{nonce}-{}",
+            "review-desk-test-{}-{nonce}-{}-{name}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
         let repo = Self(path);
         repo.git(&["init", "--quiet", "--initial-branch=main"]);
+        fs::create_dir(repo.0.join(".review-desk-hooks")).unwrap();
         repo
     }
 
@@ -38,7 +43,7 @@ impl Repository {
             "-c",
             "commit.gpgsign=false",
             "-c",
-            "core.hooksPath=/dev/null",
+            "core.hooksPath=.review-desk-hooks",
         ]);
         command
     }
@@ -57,6 +62,10 @@ impl Repository {
         fs::write(self.0.join(name), content).unwrap();
     }
 
+    pub fn helper_marker(&self) -> PathBuf {
+        self.0.join(".git/helper-was-run")
+    }
+
     pub fn commit(&self) {
         self.git(&["add", "."]);
         self.git(&["commit", "--quiet", "-m", "test fixture"]);
@@ -72,4 +81,55 @@ impl Drop for Repository {
             );
         }
     }
+}
+
+#[cfg(unix)]
+pub fn configure_unsafe_helpers(repo: &Repository) {
+    let command = unix_helper_command();
+    repo.git(&["config", "diff.unsafe.textconv", command]);
+    repo.git(&["config", "diff.external", command]);
+    repo.git(&["config", "core.fsmonitor", command]);
+}
+
+#[cfg(unix)]
+fn unix_helper_command() -> &'static str {
+    "sh -c 'touch .git/helper-was-run'"
+}
+
+#[cfg(windows)]
+pub fn configure_unsafe_helpers(repo: &Repository) {
+    let helper = repo.0.join(".git/unsafe-helper.cmd");
+    fs::write(
+        &helper,
+        "@echo off\r\necho helper-was-run>%~dp0helper-was-run\r\n",
+    )
+    .unwrap();
+    let helper = helper.to_str().unwrap();
+    repo.git(&["config", "diff.unsafe.textconv", helper]);
+    repo.git(&["config", "diff.external", helper]);
+    repo.git(&["config", "core.fsmonitor", helper]);
+}
+
+#[cfg(unix)]
+pub fn invoke_unsafe_helper(repo: &Repository) {
+    let status = Command::new("sh")
+        .args(["-c", unix_helper_command()])
+        .current_dir(&repo.0)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the configured Unix helper did not run");
+}
+
+#[cfg(windows)]
+pub fn invoke_unsafe_helper(repo: &Repository) {
+    let helper = repo.0.join(".git/unsafe-helper.cmd");
+    let status = Command::new("cmd")
+        .args(["/C", helper.to_str().unwrap()])
+        .current_dir(&repo.0)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "the configured Windows helper did not run"
+    );
 }
