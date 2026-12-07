@@ -12,17 +12,17 @@ test("camelize preserves values and maps bridge field names", () => {
 test("parsePatch preserves line coordinates and diff kinds", () => {
   const actual = parsePatch("@@ -2,2 +2,2 @@ context\n-old\n+new\n same\n");
 
-  console.log(
-    "parsePatch runtime actual:",
-    JSON.stringify(actual, null, 2)
-  );
-
   assert.deepEqual(actual, [
     { kind: "hunk", text: "@@ -2,2 +2,2 @@ context" },
     { kind: "removed", oldLine: 2, text: "old" },
     { kind: "added", newLine: 2, text: "new" },
     { kind: "context", oldLine: 3, newLine: 3, text: "same" },
   ]);
+});
+
+test("parsePatch treats CRLF and LF patches identically", () => {
+  const patch = "@@ -2,2 +2,2 @@ context\n-old\n+new\n same\n";
+  assert.deepEqual(parsePatch(patch.replaceAll("\n", "\r\n")), parsePatch(patch));
 });
 
 test("parsePatch handles mixed hunks, non-1 starts, and no-newline notices", () => {
