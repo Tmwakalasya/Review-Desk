@@ -1,0 +1,12 @@
+[package]
+name = "review-desk-desktop"
+version = "0.3.1"
+edition = "2024"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+review-desk = { path = ".." }
+serde_json = "=1.0.154"
+tauri = { version = "2", features = [] }
