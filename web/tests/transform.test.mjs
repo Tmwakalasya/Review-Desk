@@ -10,7 +10,14 @@ test("camelize preserves values and maps bridge field names", () => {
 });
 
 test("parsePatch preserves line coordinates and diff kinds", () => {
-  assert.deepEqual(parsePatch("@@ -2,2 +2,2 @@ context\n-old\n+new\n same\n"), [
+  const actual = parsePatch("@@ -2,2 +2,2 @@ context\n-old\n+new\n same\n");
+
+  console.log(
+    "parsePatch runtime actual:",
+    JSON.stringify(actual, null, 2)
+  );
+
+  assert.deepEqual(actual, [
     { kind: "hunk", text: "@@ -2,2 +2,2 @@ context" },
     { kind: "removed", oldLine: 2, text: "old" },
     { kind: "added", newLine: 2, text: "new" },
