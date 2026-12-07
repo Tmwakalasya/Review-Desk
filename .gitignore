@@ -1,0 +1,6 @@
+/target/
+/build/
+/app/.build/
+/reports/
+/review-desk-*.html
+.DS_Store

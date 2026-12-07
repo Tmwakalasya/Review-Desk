@@ -1,0 +1,592 @@
+use review_desk::store::{
+    NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
+};
+use review_desk::{AGENT_GUIDE, Result, feedback, git, interdiff, report, snapshot};
+use std::env;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HELP: &str = "\
+Review Desk: review the work coding agents hand you, and send feedback back.
+
+For agents
+  submit --title TEXT [--request TEXT] [--look-for TEXT]... [--summary TEXT]
+         [--agent NAME] [--base REV] [--repo PATH]
+                               Submit the working copy as a new review
+  submit --review ID [--summary TEXT] [--base REV]
+                               Submit the next round of an existing review
+  feedback ID [--wait SECONDS] Print the reviewer's decision as Markdown
+  guide                        How an agent should use Review Desk
+
+For reviewers
+  list [--all]                 Open reviews (--all includes approved and closed)
+  show ID [--round N] [--diff] A review, its files and comments
+  interdiff ID [--round N]     What changed since the previous round
+  comment ID [--file PATH [--line N | --old-line N]] TEXT
+                               Comment on the latest round
+  request-changes ID [NOTE]    Send the comments back to the agent
+  approve ID [NOTE]            Accept the latest round
+  close ID                     Stop a review without approving it
+
+Other
+  report REPO [--output FILE]  Write a standalone HTML page of a working copy
+  db                           Print the database path
+
+Diffs compare a base commit (HEAD when the review starts) with the working tree,
+including untracked files. Review Desk never commits, stages, or runs project
+code. Data: REVIEW_DESK_DB, or ~/Library/Application Support/Review Desk/reviews.db
+";
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("review-desk: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|arg| format!("Argument is not UTF-8: {}", arg.to_string_lossy()))
+        })
+        .collect::<std::result::Result<Vec<String>, String>>()?;
+    let Some((command, rest)) = args.split_first() else {
+        print!("{HELP}");
+        return Ok(());
+    };
+    if rest
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "-h" || arg == "--help")
+    {
+        print!("{HELP}");
+        return Ok(());
+    }
+    match command.as_str() {
+        "-h" | "--help" | "help" => print!("{HELP}"),
+        "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
+        "guide" => print!("{AGENT_GUIDE}"),
+        "db" => println!("{}", default_path()?.display()),
+        "submit" => submit(&Args::parse(
+            rest,
+            &[
+                "--title",
+                "--request",
+                "--look-for",
+                "--summary",
+                "--agent",
+                "--base",
+                "--repo",
+                "--review",
+            ],
+            &[],
+        )?)?,
+        "feedback" => feedback(&Args::parse(rest, &["--wait"], &[])?)?,
+        "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
+        "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
+        "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
+        "comment" => comment(&Args::parse(
+            rest,
+            &["--file", "--line", "--old-line"],
+            &[],
+        )?)?,
+        "request-changes" => decide(&Args::parse(rest, &[], &[])?, Verdict::ChangesRequested)?,
+        "approve" => decide(&Args::parse(rest, &[], &[])?, Verdict::Approved)?,
+        "close" => close(&Args::parse(rest, &[], &[])?)?,
+        "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
+        other => {
+            return Err(format!(
+                "Unknown command {other:?}. Run review-desk --help.\nTo write an HTML page of a working copy, run: review-desk report <repository>"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Options and positional arguments for one subcommand.
+struct Args {
+    values: Vec<(&'static str, String)>,
+    switches: Vec<&'static str>,
+    positional: Vec<String>,
+}
+
+impl Args {
+    fn parse(raw: &[String], valued: &[&'static str], switches: &[&'static str]) -> Result<Self> {
+        let mut args = Args {
+            values: Vec::new(),
+            switches: Vec::new(),
+            positional: Vec::new(),
+        };
+        let mut raw = raw.iter();
+        let mut positional_only = false;
+        while let Some(arg) = raw.next() {
+            if positional_only || !arg.starts_with('-') || arg == "-" {
+                args.positional.push(arg.clone());
+                continue;
+            }
+            if arg == "--" {
+                positional_only = true;
+                continue;
+            }
+            let (name, inline) = match arg.split_once('=') {
+                Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+                _ => (arg.as_str(), None),
+            };
+            if let Some(&flag) = valued.iter().find(|flag| **flag == name) {
+                let value = match inline {
+                    Some(value) => value.to_owned(),
+                    None => raw
+                        .next()
+                        .ok_or_else(|| format!("{flag} needs a value"))?
+                        .clone(),
+                };
+                args.values.push((flag, value));
+            } else if let Some(&flag) = switches.iter().find(|flag| **flag == name)
+                && inline.is_none()
+            {
+                args.switches.push(flag);
+            } else {
+                return Err(format!(
+                    "Unknown option {arg}. Put -- before text that starts with a dash."
+                )
+                .into());
+            }
+        }
+        Ok(args)
+    }
+
+    fn one(&self, flag: &str) -> Result<Option<&str>> {
+        let mut found = self.many(flag).into_iter();
+        let first = found.next();
+        if found.next().is_some() {
+            return Err(format!("{flag} was given more than once").into());
+        }
+        Ok(first)
+    }
+
+    fn many(&self, flag: &str) -> Vec<&str> {
+        self.values
+            .iter()
+            .filter(|(name, _)| *name == flag)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    fn has(&self, flag: &str) -> bool {
+        self.switches.contains(&flag) || self.values.iter().any(|(name, _)| *name == flag)
+    }
+
+    /// The leading review ID, then any remaining words joined as text.
+    fn id_and_text(&self, usage: &str) -> Result<(i64, String)> {
+        let (id, text) = self
+            .positional
+            .split_first()
+            .ok_or_else(|| format!("Usage: review-desk {usage}"))?;
+        Ok((review_id(id)?, text.join(" ")))
+    }
+
+    fn id_only(&self, usage: &str) -> Result<i64> {
+        let (id, text) = self.id_and_text(usage)?;
+        if !text.is_empty() {
+            return Err(format!("Unexpected argument {text:?}. Usage: review-desk {usage}").into());
+        }
+        Ok(id)
+    }
+}
+
+fn review_id(text: &str) -> Result<i64> {
+    text.trim_start_matches('#')
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("Expected a review number like 12, got {text:?}").into())
+}
+
+fn number(flag: &str, text: Option<&str>) -> Result<Option<i64>> {
+    text.map(|text| {
+        text.parse::<i64>()
+            .map_err(|_| format!("{flag} expects a number, got {text:?}").into())
+    })
+    .transpose()
+}
+
+fn short(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
+}
+
+fn ago(timestamp: i64) -> String {
+    let seconds = now().unwrap_or(timestamp).saturating_sub(timestamp).max(0);
+    match seconds {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86400),
+    }
+}
+
+fn indent(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("  {line}\n"))
+        .collect::<String>()
+}
+
+fn submit(args: &Args) -> Result<()> {
+    if let Some(extra) = args.positional.first() {
+        return Err(format!(
+            "Unexpected argument {extra:?}. Values need a flag, like --title \"…\"."
+        )
+        .into());
+    }
+    let summary = args.one("--summary")?;
+    if let Some(id) = args.one("--review")? {
+        let id = review_id(id)?;
+        for flag in ["--title", "--request", "--look-for", "--agent", "--repo"] {
+            if args.has(flag) {
+                return Err(format!("{flag} applies only to a new review.").into());
+            }
+        }
+        let review = Store::open_default()?.review(id)?;
+        let root = PathBuf::from(&review.repo_root);
+        let base = match args.one("--base")? {
+            Some(base) => snapshot::resolve_base(&root, Some(base))?,
+            None => review.latest()?.base.clone(),
+        };
+        let captured = capture(&root, &base)?;
+        let round = Store::open_default()?.add_round(id, summary, &captured)?;
+        println!(
+            "Submitted round {round} of review #{id} · {} files.",
+            captured.files.len()
+        );
+        println!("Wait for feedback: review-desk feedback {id} --wait 600");
+        return Ok(());
+    }
+    let title = args
+        .one("--title")?
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .ok_or("A new review needs --title. To add a round, pass --review ID.")?;
+    let root = snapshot::repository_root(Path::new(args.one("--repo")?.unwrap_or(".")))?;
+    let base = snapshot::resolve_base(&root, args.one("--base")?)?;
+    let captured = capture(&root, &base)?;
+    let look_for: Vec<String> = args
+        .many("--look-for")
+        .into_iter()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let id = Store::open_default()?.create_review(
+        &NewReview {
+            title,
+            request: args.one("--request")?,
+            look_for: &look_for,
+            agent: args.one("--agent")?,
+            summary,
+        },
+        &captured,
+    )?;
+    println!(
+        "Submitted review #{id} · round 1 · {} files.",
+        captured.files.len()
+    );
+    println!("Wait for feedback: review-desk feedback {id} --wait 600");
+    Ok(())
+}
+
+fn capture(root: &Path, base: &str) -> Result<snapshot::Snapshot> {
+    let captured = snapshot::capture(root, base)?;
+    if captured.files.is_empty() {
+        return Err(format!(
+            "Nothing to review: the working tree matches {}. If the work is committed, pass --base with the commit or branch you started from.",
+            short(base)
+        )
+        .into());
+    }
+    Ok(captured)
+}
+
+fn feedback(args: &Args) -> Result<()> {
+    let id = args.id_only("feedback ID [--wait SECONDS]")?;
+    let wait = number("--wait", args.one("--wait")?)?;
+    let deadline = wait.map(|seconds| Instant::now() + Duration::from_secs(seconds.max(0) as u64));
+    let store = Store::open_default()?;
+    loop {
+        let review = store.review(id)?;
+        let waiting = review.status == Status::NeedsReview
+            && deadline.is_some_and(|deadline| Instant::now() < deadline);
+        if !waiting {
+            let round = store.round(id, None)?;
+            print!("{}", feedback::render(&review, &round));
+            return Ok(());
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn list(args: &Args) -> Result<()> {
+    if let Some(extra) = args.positional.first() {
+        return Err(format!("Unexpected argument {extra:?}").into());
+    }
+    let all = args.has("--all");
+    let reviews = Store::open_default()?.list(all)?;
+    if reviews.is_empty() {
+        println!(
+            "{}",
+            if all {
+                "No reviews yet. Agents submit work with: review-desk submit --title \"…\""
+            } else {
+                "No open reviews. Run review-desk list --all to include approved and closed ones."
+            }
+        );
+        return Ok(());
+    }
+    println!(
+        "{:>5}  {:<17}  {:>5}  {:>5}  {:<9}  TITLE",
+        "ID", "STATUS", "ROUND", "FILES", "UPDATED"
+    );
+    for review in reviews {
+        let repo = Path::new(&review.repo_root)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&review.repo_root);
+        println!(
+            "{:>5}  {:<17}  {:>5}  {:>5}  {:<9}  {} · {repo}",
+            format!("#{}", review.id),
+            review.status.label(),
+            review.rounds,
+            review.files,
+            ago(review.updated_at),
+            review.title
+        );
+    }
+    Ok(())
+}
+
+fn show(args: &Args) -> Result<()> {
+    let id = args.id_only("show ID [--round N] [--diff]")?;
+    let store = Store::open_default()?;
+    let review = store.review(id)?;
+    let round = store.round(id, number("--round", args.one("--round")?)?)?;
+    let info = &round.info;
+    println!("Review #{} · {}", review.id, review.title);
+    let mut facts = vec![format!("{} ({})", review.repo_name(), review.repo_root)];
+    if let Some(branch) = &info.branch {
+        facts.push(format!("branch {branch}"));
+    }
+    facts.push(format!("base {}", short(&info.base)));
+    if let Some(agent) = &review.agent {
+        facts.push(format!("agent {agent}"));
+    }
+    println!("{}", facts.join(" · "));
+    println!(
+        "Status: {} · round {} of {} · submitted {}\n",
+        review.status.label(),
+        info.number,
+        review.rounds.len(),
+        ago(info.submitted_at)
+    );
+    if let Some(request) = &review.request {
+        print!("Request\n{}\n", indent(request));
+    }
+    if !review.look_for.is_empty() {
+        println!("Look for");
+        for item in &review.look_for {
+            println!("  - {item}");
+        }
+        println!();
+    }
+    if let Some(summary) = &info.summary {
+        print!("Round {} summary\n{}\n", info.number, indent(summary));
+    }
+    println!("Files ({})", round.files.len());
+    let width = round
+        .files
+        .iter()
+        .map(|f| f.file.path.chars().count())
+        .max()
+        .unwrap_or(0);
+    for file in &round.files {
+        let (added, removed) = file.file.line_stats();
+        let mut details = vec![format!("+{added} −{removed}")];
+        if let Some(previous) = &file.file.previous_path {
+            details.push(format!("from {previous}"));
+        }
+        if file.viewed {
+            details.push("viewed".into());
+        }
+        println!(
+            "  {}  {:<width$}  {}",
+            file.file.change.letter(),
+            file.file.path,
+            details.join(" · ")
+        );
+    }
+    if !round.comments.is_empty() {
+        println!("\nComments ({})", round.comments.len());
+        for comment in &round.comments {
+            let place = match (&comment.path, comment.line, comment.side) {
+                (None, _, _) => "General".to_owned(),
+                (Some(path), None, _) => path.clone(),
+                (Some(path), Some(line), Some(Side::Old)) => format!("{path}:{line} (base)"),
+                (Some(path), Some(line), _) => format!("{path}:{line}"),
+            };
+            println!("  {place}\n{}", indent(&indent(&comment.body)));
+        }
+    }
+    if review.rounds.len() > 1 {
+        println!("\nRounds");
+        for round in &review.rounds {
+            let verdict = match round.verdict {
+                None => "no decision",
+                Some(Verdict::ChangesRequested) => "changes requested",
+                Some(Verdict::Approved) => "approved",
+            };
+            println!(
+                "  {:>3}  {:<17}  {:>3} files  {}",
+                round.number,
+                verdict,
+                round.file_count,
+                ago(round.submitted_at)
+            );
+        }
+    }
+    if args.has("--diff") {
+        for file in &round.files {
+            println!("\n── {} ──", file.file.path);
+            if let Some(notice) = &file.file.notice {
+                println!("{notice}");
+            }
+            if let Some(patch) = &file.file.patch {
+                print!("{patch}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn show_interdiff(args: &Args) -> Result<()> {
+    let id = args.id_only("interdiff ID [--round N]")?;
+    let store = Store::open_default()?;
+    let review = store.review(id)?;
+    let to = match number("--round", args.one("--round")?)? {
+        Some(number) => number,
+        None => review.latest()?.number,
+    };
+    if to <= 1 {
+        return Err(format!("Round {to} has no earlier round to compare with.").into());
+    }
+    let (earlier, later) = (store.round(id, Some(to - 1))?, store.round(id, Some(to))?);
+    if earlier.info.base != later.info.base {
+        println!(
+            "Note: the base moved from {} to {}; some differences may come from the new base.\n",
+            short(&earlier.info.base),
+            short(&later.info.base)
+        );
+    }
+    let changes = interdiff::between(&earlier, &later);
+    if changes.is_empty() {
+        println!("No file changed between round {} and round {to}.", to - 1);
+        return Ok(());
+    }
+    println!(
+        "{} {} changed between round {} and round {to}:",
+        changes.len(),
+        if changes.len() == 1 { "file" } else { "files" },
+        to - 1
+    );
+    for change in &changes {
+        let what = match change.kind {
+            interdiff::Kind::Changed if change.back_to_base => "reverted to the base version",
+            interdiff::Kind::Changed => "changed",
+            interdiff::Kind::Created => "created",
+            interdiff::Kind::Removed => "removed",
+            interdiff::Kind::Unreadable => "changed (binary or too large to compare)",
+        };
+        println!("\n── {} · {what} ──", change.path);
+        if let Some(patch) = &change.patch {
+            print!("{patch}");
+        }
+    }
+    Ok(())
+}
+
+fn comment(args: &Args) -> Result<()> {
+    let usage = "comment ID [--file PATH [--line N | --old-line N]] TEXT";
+    let (id, body) = args.id_and_text(usage)?;
+    let line = match (
+        number("--line", args.one("--line")?)?,
+        number("--old-line", args.one("--old-line")?)?,
+    ) {
+        (Some(_), Some(_)) => return Err("Use either --line or --old-line, not both.".into()),
+        (Some(line), None) => Some((line, Side::New)),
+        (None, Some(line)) => Some((line, Side::Old)),
+        (None, None) => None,
+    };
+    let path = args.one("--file")?;
+    let mut store = Store::open_default()?;
+    store.add_comment(
+        id,
+        &NewComment {
+            path,
+            line,
+            body: &body,
+        },
+    )?;
+    let place = match (path, line) {
+        (None, _) => "the change".to_owned(),
+        (Some(path), None) => path.to_owned(),
+        (Some(path), Some((line, _))) => format!("{path}:{line}"),
+    };
+    println!("Comment added to review #{id} on {place}.");
+    Ok(())
+}
+
+fn decide(args: &Args, verdict: Verdict) -> Result<()> {
+    let usage = match verdict {
+        Verdict::ChangesRequested => "request-changes ID [NOTE]",
+        Verdict::Approved => "approve ID [NOTE]",
+    };
+    let (id, note) = args.id_and_text(usage)?;
+    let mut store = Store::open_default()?;
+    let round = store.set_verdict(id, verdict, Some(&note))?;
+    let review: Review = store.review(id)?;
+    let comments = store.round(id, Some(round))?.comments.len();
+    match verdict {
+        Verdict::ChangesRequested => println!(
+            "Requested changes on review #{id}, round {round} ({comments} {}). The agent reads them with: review-desk feedback {id}",
+            if comments == 1 { "comment" } else { "comments" }
+        ),
+        Verdict::Approved => println!("Approved review #{id} ({}), round {round}.", review.title),
+    }
+    Ok(())
+}
+
+fn close(args: &Args) -> Result<()> {
+    let id = args.id_only("close ID")?;
+    Store::open_default()?.close(id)?;
+    println!("Closed review #{id}.");
+    Ok(())
+}
+
+fn write_report(args: &Args) -> Result<()> {
+    let [repository] = &args.positional[..] else {
+        return Err("Usage: review-desk report REPO [--output FILE]".into());
+    };
+    let review = git::capture(Path::new(repository))?;
+    let output = match args.one("--output")?.or(args.one("-o")?) {
+        Some(path) => PathBuf::from(path),
+        // Not the current directory: that is usually the repository being read.
+        None => env::temp_dir().join(format!("review-desk-{}.html", review.id)),
+    };
+    report::write(&review, &output)?;
+    println!(
+        "Captured {} changed files. Checks not run.",
+        review.files.len()
+    );
+    println!("Open in your browser: {}", output.canonicalize()?.display());
+    Ok(())
+}

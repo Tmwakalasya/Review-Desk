@@ -1,0 +1,295 @@
+import AppKit
+import Observation
+import SwiftUI
+
+/// A comment being written: on a line, on a file, or on the whole change.
+struct Draft: Equatable {
+    var path: String?
+    var line: Int64?
+    var side: Side?
+    var text = ""
+}
+
+struct Toast: Equatable {
+    enum Kind { case info, error }
+    let kind: Kind
+    let message: String
+}
+
+/// Everything the detail column needs to draw one file.
+struct FileContext {
+    let path: String
+    let previousPath: String?
+    let change: ChangeKind?
+    let interdiffKind: InterdiffKind?
+    let backToBase: Bool
+    let patch: String?
+    let notice: String?
+    let viewed: Bool
+    let comments: [Comment]
+    /// Comments from the previous round, placed on the old side of an interdiff.
+    let earlierComments: [Comment]
+    let canCommentNew: Bool
+    let canCommentOld: Bool
+    let canToggleViewed: Bool
+}
+
+@Observable @MainActor
+final class AppModel {
+    var reviews: [ReviewSummary] = []
+    var review: Review?
+    var round: Round?
+    var interdiff: Interdiff?
+    /// Comments on the previous round, shown beside what changed since.
+    var earlierComments: [Comment] = []
+    var selectedReviewID: Int64?
+    var selectedRound: Int64?
+    var selectedFile: String?
+    var onlySinceLastRound = false
+    var draft: Draft?
+    var toast: Toast?
+    var loaded = false
+
+    @ObservationIgnored private var polling: Task<Void, Never>?
+
+    // MARK: Derived state
+
+    var isLatestRound: Bool {
+        guard let review, let round else { return false }
+        return round.info.number == review.latestNumber
+    }
+
+    var canComment: Bool { isLatestRound && review?.status != .closed }
+    var canDecide: Bool { isLatestRound && review?.status == .needsReview }
+    var canRequestChanges: Bool { canDecide && !(round?.comments.isEmpty ?? true) }
+    var showingInterdiff: Bool { onlySinceLastRound && interdiff != nil }
+
+    var visiblePaths: [String] {
+        if showingInterdiff, let interdiff { return interdiff.files.map(\.path) }
+        return round?.files.map(\.path) ?? []
+    }
+
+    var generalComments: [Comment] { round?.comments.filter { $0.path == nil } ?? [] }
+    var earlierGeneralComments: [Comment] { showingInterdiff ? earlierComments.filter { $0.path == nil } : [] }
+
+    func commentCount(for path: String) -> Int {
+        round?.comments.filter { $0.path == path }.count ?? 0
+    }
+
+    var currentFile: FileContext? {
+        guard let path = selectedFile, let round else { return nil }
+        let file = round.files.first { $0.path == path }
+        let comments = round.comments.filter { $0.path == path }
+        if showingInterdiff, let change = interdiff?.files.first(where: { $0.path == path }) {
+            // The later side of an interdiff uses the same line numbers as this round.
+            return FileContext(
+                path: path, previousPath: file?.previousPath, change: file?.change,
+                interdiffKind: change.kind, backToBase: change.backToBase, patch: change.patch,
+                notice: change.kind == .unreadable ? "Changed, but binary or too large to compare." : nil,
+                viewed: file?.viewed ?? false, comments: comments,
+                earlierComments: earlierComments.filter { $0.path == path },
+                canCommentNew: canComment && file?.after != nil, canCommentOld: false,
+                canToggleViewed: isLatestRound && file != nil)
+        }
+        guard let file else { return nil }
+        return FileContext(
+            path: path, previousPath: file.previousPath, change: file.change,
+            interdiffKind: nil, backToBase: false, patch: file.patch, notice: file.notice,
+            viewed: file.viewed, comments: comments, earlierComments: [],
+            canCommentNew: canComment && file.after != nil,
+            canCommentOld: canComment && file.before != nil,
+            canToggleViewed: isLatestRound)
+    }
+
+    // MARK: Loading
+
+    func start() {
+        refreshList()
+        polling?.cancel()
+        // Agents write from other processes; checking every two seconds is cheap.
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                self?.poll()
+            }
+        }
+    }
+
+    func refreshList() {
+        do {
+            reviews = try Core.call(["op": "list", "all": true])
+            loaded = true
+        } catch {
+            show(error)
+        }
+    }
+
+    func poll() {
+        let before = reviews.first { $0.id == selectedReviewID }?.updatedAt
+        refreshList()
+        guard let id = selectedReviewID else { return }
+        if reviews.first(where: { $0.id == id })?.updatedAt != before {
+            reload(keepPosition: true)
+        }
+    }
+
+    func select(review id: Int64?) {
+        guard id != selectedReviewID else { return }
+        selectedReviewID = id
+        review = nil
+        round = nil
+        interdiff = nil
+        earlierComments = []
+        selectedRound = nil
+        selectedFile = nil
+        draft = nil
+        if id != nil { reload(keepPosition: false) }
+    }
+
+    func reload(keepPosition: Bool) {
+        guard let id = selectedReviewID else { return }
+        do {
+            let fresh: Review = try Core.call(["op": "review", "id": id])
+            let previousLatest = review?.latestNumber
+            let wasOnLatest = selectedRound == nil || selectedRound == previousLatest
+            let newRound = previousLatest != nil && previousLatest != fresh.latestNumber
+            review = fresh
+            if !keepPosition || wasOnLatest { selectedRound = fresh.latestNumber }
+            // A new round opens on what changed since the last one you saw.
+            if !keepPosition || (newRound && wasOnLatest) {
+                onlySinceLastRound = fresh.latestNumber > 1
+            }
+            try loadRound(keepFile: keepPosition && !newRound ? selectedFile : nil)
+        } catch {
+            show(error)
+        }
+    }
+
+    private func loadRound(keepFile: String?) throws {
+        guard let id = selectedReviewID, let number = selectedRound else { return }
+        round = try Core.call(["op": "round", "id": id, "number": number])
+        interdiff = number > 1 ? try Core.call(["op": "interdiff", "id": id, "number": number]) : nil
+        earlierComments = number > 1 ? try Core.call(["op": "round", "id": id, "number": number - 1], as: Round.self).comments : []
+        if interdiff == nil { onlySinceLastRound = false }
+        let paths = visiblePaths
+        selectedFile = keepFile.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
+    }
+
+    // MARK: Navigation
+
+    func choose(round number: Int64) {
+        guard number != selectedRound else { return }
+        selectedRound = number
+        draft = nil
+        do { try loadRound(keepFile: selectedFile) } catch { show(error) }
+    }
+
+    func setOnlySinceLastRound(_ on: Bool) {
+        onlySinceLastRound = on && interdiff != nil
+        let paths = visiblePaths
+        if !(selectedFile.map(paths.contains) ?? false) { selectedFile = paths.first }
+    }
+
+    func selectFile(_ path: String) {
+        guard path != selectedFile else { return }
+        if draft?.path != nil { draft = nil }
+        selectedFile = path
+    }
+
+    func moveFile(by offset: Int) {
+        let paths = visiblePaths
+        guard !paths.isEmpty else { return }
+        let index = selectedFile.flatMap(paths.firstIndex(of:)) ?? (offset > 0 ? -1 : paths.count)
+        selectFile(paths[min(max(index + offset, 0), paths.count - 1)])
+    }
+
+    // MARK: Actions
+
+    func toggleViewed(_ path: String) {
+        guard let id = selectedReviewID, isLatestRound,
+              let index = round?.files.firstIndex(where: { $0.path == path }),
+              let viewed = round.map({ !$0.files[index].viewed })
+        else { return }
+        do {
+            let _: Nothing = try Core.call(["op": "viewed", "id": id, "path": path, "viewed": viewed])
+            round?.files[index].viewed = viewed
+        } catch {
+            show(error)
+        }
+    }
+
+    func toggleViewedCurrent() {
+        if let selectedFile { toggleViewed(selectedFile) }
+    }
+
+    func startComment(path: String?, line: Int64? = nil, side: Side? = nil) {
+        guard canComment else { return }
+        draft = Draft(path: path, line: line, side: side)
+    }
+
+    func submitDraft() {
+        guard let id = selectedReviewID, let draft else { return }
+        var request: [String: Any] = ["op": "comment", "id": id, "body": draft.text]
+        if let path = draft.path { request["path"] = path }
+        if let line = draft.line {
+            request["line"] = line
+            request["side"] = (draft.side ?? .new).rawValue
+        }
+        do {
+            let _: CommentAdded = try Core.call(request)
+            self.draft = nil
+            reload(keepPosition: true)
+            refreshList()
+        } catch {
+            show(error)
+        }
+    }
+
+    func delete(_ comment: Comment) {
+        guard let id = selectedReviewID else { return }
+        do {
+            let _: Nothing = try Core.call(["op": "delete_comment", "id": id, "comment": comment.id])
+            reload(keepPosition: true)
+            refreshList()
+        } catch {
+            show(error)
+        }
+    }
+
+    func decide(_ verdict: Verdict) {
+        guard let id = selectedReviewID, canDecide else { return }
+        do {
+            let _: VerdictRecorded = try Core.call(["op": "verdict", "id": id, "verdict": verdict.rawValue])
+            draft = nil
+            reload(keepPosition: true)
+            refreshList()
+            show(verdict == .approved ? "Approved. The agent sees it on its next check." : "Sent to the agent.")
+        } catch {
+            show(error)
+        }
+    }
+
+    func copyAgentGuide() {
+        do {
+            let guide: String = try Core.call(["op": "guide"])
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(guide, forType: .string)
+            show("Agent instructions copied.")
+        } catch {
+            show(error)
+        }
+    }
+
+    // MARK: Messages
+
+    func show(_ message: String) { present(Toast(kind: .info, message: message)) }
+    func show(_ error: Error) { present(Toast(kind: .error, message: error.localizedDescription)) }
+
+    private func present(_ toast: Toast) {
+        self.toast = toast
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(toast.kind == .error ? 6 : 3))
+            if self?.toast == toast { self?.toast = nil }
+        }
+    }
+}

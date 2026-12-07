@@ -1,0 +1,175 @@
+//! The Mac app's way into the core: one C function that takes a JSON request
+//! and returns a JSON response. Every type the app reads is already `Serialize`,
+//! so the bridge stays small and all review logic stays in Rust.
+use crate::store::{NewComment, Side, Store, Verdict, default_path};
+use crate::{AGENT_GUIDE, Result, interdiff};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    List {
+        #[serde(default)]
+        all: bool,
+    },
+    Review {
+        id: i64,
+    },
+    Round {
+        id: i64,
+        number: Option<i64>,
+    },
+    Interdiff {
+        id: i64,
+        number: i64,
+    },
+    Comment {
+        id: i64,
+        path: Option<String>,
+        line: Option<i64>,
+        side: Option<Side>,
+        body: String,
+    },
+    DeleteComment {
+        id: i64,
+        comment: i64,
+    },
+    Verdict {
+        id: i64,
+        verdict: Verdict,
+        note: Option<String>,
+    },
+    Viewed {
+        id: i64,
+        path: String,
+        viewed: bool,
+    },
+    Close {
+        id: i64,
+    },
+    Guide,
+    DbPath,
+}
+
+/// Answer one request against the database at `db`, as
+/// `{"ok": …}` or `{"error": "message"}`.
+pub fn handle(db: &Path, request: &str) -> String {
+    match dispatch(db, request) {
+        Ok(value) => json!({ "ok": value }),
+        Err(error) => json!({ "error": error.to_string() }),
+    }
+    .to_string()
+}
+
+fn dispatch(db: &Path, request: &str) -> Result<Value> {
+    let request: Request = serde_json::from_str(request)?;
+    match request {
+        Request::Guide => return Ok(json!(AGENT_GUIDE)),
+        Request::DbPath => return Ok(json!(db.display().to_string())),
+        _ => {}
+    }
+    let mut store = Store::open(db)?;
+    Ok(match request {
+        Request::List { all } => serde_json::to_value(store.list(all)?)?,
+        Request::Review { id } => serde_json::to_value(store.review(id)?)?,
+        Request::Round { id, number } => serde_json::to_value(store.round(id, number)?)?,
+        Request::Interdiff { id, number } => {
+            if number <= 1 {
+                return Err(format!("Round {number} has no earlier round.").into());
+            }
+            let earlier = store.round(id, Some(number - 1))?;
+            let later = store.round(id, Some(number))?;
+            json!({
+                "earlier": earlier.info.number,
+                "base_moved": earlier.info.base != later.info.base,
+                "files": interdiff::between(&earlier, &later),
+            })
+        }
+        Request::Comment {
+            id,
+            path,
+            line,
+            side,
+            body,
+        } => {
+            let line = line.map(|line| (line, side.unwrap_or(Side::New)));
+            let comment = store.add_comment(
+                id,
+                &NewComment {
+                    path: path.as_deref(),
+                    line,
+                    body: &body,
+                },
+            )?;
+            json!({ "id": comment })
+        }
+        Request::DeleteComment { id, comment } => {
+            store.delete_comment(id, comment)?;
+            json!({})
+        }
+        Request::Verdict { id, verdict, note } => {
+            json!({ "round": store.set_verdict(id, verdict, note.as_deref())? })
+        }
+        Request::Viewed { id, path, viewed } => {
+            store.set_viewed(id, &path, viewed)?;
+            json!({})
+        }
+        Request::Close { id } => {
+            store.close(id)?;
+            json!({})
+        }
+        Request::Guide | Request::DbPath => unreachable!("answered above"),
+    })
+}
+
+fn text<'a>(pointer: *const c_char, name: &str) -> Result<&'a str> {
+    if pointer.is_null() {
+        return Err(format!("{name} is null").into());
+    }
+    // SAFETY: the caller promises a valid NUL-terminated string that outlives the call.
+    Ok(unsafe { CStr::from_ptr(pointer) }.to_str()?)
+}
+
+fn call(db_path: *const c_char, request: *const c_char) -> String {
+    let db = if db_path.is_null() {
+        default_path()
+    } else {
+        text(db_path, "db_path").map(PathBuf::from)
+    };
+    match (db, text(request, "request")) {
+        (Ok(db), Ok(request)) => handle(&db, request),
+        (Err(error), _) | (_, Err(error)) => json!({ "error": error.to_string() }).to_string(),
+    }
+}
+
+/// Answer a JSON request. Pass a null `db_path` to use the default database.
+/// The returned string must be released with `review_desk_free`.
+///
+/// # Safety
+/// `request`, and `db_path` when not null, must be valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn review_desk_call(
+    db_path: *const c_char,
+    request: *const c_char,
+) -> *mut c_char {
+    let response = catch_unwind(AssertUnwindSafe(|| call(db_path, request)))
+        .unwrap_or_else(|_| r#"{"error":"The Review Desk core stopped unexpectedly."}"#.into());
+    // JSON escapes NUL characters, so this cannot fail.
+    CString::new(response).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+/// Release a string returned by `review_desk_call`.
+///
+/// # Safety
+/// `response` must come from `review_desk_call` and be freed only once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn review_desk_free(response: *mut c_char) {
+    if !response.is_null() {
+        // SAFETY: the pointer came from `CString::into_raw` in `review_desk_call`.
+        drop(unsafe { CString::from_raw(response) });
+    }
+}

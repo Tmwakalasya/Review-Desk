@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-theme="studio">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Review Desk</title>
+  <style>/* REVIEW_DESK_CSS */</style>
+</head>
+<body>
+  <header class="appbar">
+    <a class="brand" href="#"><span class="brand-mark" aria-hidden="true">▥</span>review desk<span class="brand-period">.</span></a>
+    <span class="app-kind">LOCAL WORKING CHANGES</span>
+    <div class="theme-toggle" aria-label="Appearance"><button type="button" data-theme="studio" aria-pressed="true">Studio</button><button type="button" data-theme="midnight" aria-pressed="false">Midnight</button></div>
+  </header>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="project"><span class="project-monogram" id="repo-monogram"></span><div><strong id="repo-name"></strong><span id="branch-name" class="muted small block"></span></div></div>
+      <div class="list-heading"><span>CHANGED FILES</span><span id="file-count"></span></div>
+      <label class="sr" for="file-filter">Filter changed files</label><input id="file-filter" class="file-filter" type="search" placeholder="Filter files…" autocomplete="off">
+      <nav id="file-list" aria-label="Changed files"></nav>
+      <div class="sidebar-foot"><div id="review-progress"></div><div class="progress-track" aria-hidden="true"><div id="progress-fill"></div></div><div class="small muted">Decisions are saved in this browser.</div></div>
+    </aside>
+    <main>
+      <div class="overview"><div><div class="eyebrow">YOUR WORK, IN CONTEXT</div><h1>A little closer to done.</h1><p id="capture-summary" class="muted"></p></div><span class="capture-chip">Captured copy</span></div>
+      <div class="capture-meta"><span id="capture-time"></span><span id="base-revision"></span><span>Checks not run</span></div>
+      <div id="storage-warning" class="warning" role="alert" hidden></div>
+      <section id="clean-state" class="empty-state" hidden><span class="empty-symbol" aria-hidden="true">✓</span><h2>Your working copy is clean.</h2><p>There are no staged, unstaged, or new files to review.</p></section>
+      <section id="file-review" hidden>
+        <header class="file-heading"><div><div class="eyebrow">CURRENT FILE</div><h2 id="file-path"></h2><div id="previous-path" class="small muted"></div></div><div id="file-badges" class="badges"></div></header>
+        <nav class="tabs" aria-label="Review evidence"><button type="button" data-tab="changes" aria-pressed="true">Changes</button><button type="button" data-tab="notes" aria-pressed="false">Review notes <span id="note-indicator"></span></button><button type="button" data-tab="checks" aria-pressed="false">Checks <span class="tab-quiet">Not run</span></button></nav>
+        <section id="changes-panel" aria-label="File changes"></section>
+        <section id="notes-panel" aria-label="File review notes" hidden><div class="notes-intro"><h3>What needs another look?</h3><p class="muted">Attach a note to this file and captured version.</p></div><label for="review-note">Your feedback</label><textarea id="review-note" rows="6" maxlength="8000" placeholder="Explain the behavior you expected, or the detail to revisit…"></textarea><div class="note-toolbar"><span class="small muted">Saved locally. Nothing is sent to an agent.</span><button id="save-note" type="button" class="primary">Save feedback</button></div></section>
+        <section id="checks-panel" class="empty-state" aria-label="Recorded checks" hidden><span class="empty-symbol" aria-hidden="true">›_</span><h2>No checks recorded.</h2><p>This capture contains Git changes. It has no test or build results attached.</p><span class="small muted">Review Desk has not executed any commands from this project.</span></section>
+        <footer class="decision-bar"><div><span id="decision-status" aria-live="polite">Not yet reviewed</span><span class="small muted block">Reviewing a file never commits or merges it.</span></div><div class="decision-actions"><button id="request-changes" type="button">Request changes</button><button id="mark-reviewed" type="button" class="primary">Mark file reviewed <span aria-hidden="true">✓</span></button><button id="next-file" type="button" aria-label="Next changed file">Next file →</button></div></footer>
+      </section>
+      <footer class="capture-foot"><details><summary>About this capture</summary><p id="repo-path"></p><p>This is a static copy of local working changes, not a live connection. Generate a new report after editing files. Pause writers during capture; multiple files are read sequentially.</p><p>Review notes live in this browser, separately from the HTML file. This report may contain private source code; share it only when intended.</p></details></footer>
+    </main>
+  </div>
+  <script type="application/json" id="review-data">REVIEW_DESK_DATA</script>
+  <script>/* REVIEW_DESK_JS */</script>
+</body>
+</html>

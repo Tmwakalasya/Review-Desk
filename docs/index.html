@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review Desk · Code review for your coding agents</title>
+  <meta name="description" content="A Mac app and command-line tool for reviewing the work coding agents hand you. The agent submits, you comment and approve or send it back, and it fixes what you flagged until it's right.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Review Desk">
+  <meta property="og:description" content="Code review for your coding agents. They submit their work, you comment and approve or send it back, and they fix it until it's right.">
+  <meta property="og:url" content="https://tmwakalasya.github.io/Review-Desk/">
+  <meta property="og:image" content="https://tmwakalasya.github.io/Review-Desk/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#FBFAF8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121116" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" href="assets/icon-64.png">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top"><img src="assets/icon-64.png" alt="" width="28" height="28">Review Desk</a>
+      <nav aria-label="Sections">
+        <a class="nav-link" href="#how">How it works</a>
+        <a class="nav-link" href="#agents">For agents</a>
+        <a class="nav-link" href="#install">Install</a>
+        <a class="nav-github" href="https://github.com/Tmwakalasya/Review-Desk">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-copy">
+        <p class="pill"><span class="pill-dot" aria-hidden="true"></span>Mac app + command-line tool · MIT licensed</p>
+        <h1>Code review for your&nbsp;coding&nbsp;agents.</h1>
+        <p class="lede">When Claude Code, Codex, or any other agent finishes a task, it submits the work for review instead of just saying it's done. You comment on lines, then approve it or send it back. The agent fixes what you flagged and resubmits, and you see only what changed since your last look.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk">View on GitHub <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="button" href="#how">How it works</a>
+        </div>
+        <p class="fine">Runs on your Mac. Reads your repository and never changes it.</p>
+      </div>
+      <div class="hero-stage">
+        <div class="band" aria-hidden="true"></div>
+        <div class="wrap wide">
+          <figure class="shot">
+            <picture>
+              <source srcset="assets/hero-dark.jpg" media="(prefers-color-scheme: dark)">
+              <img src="assets/hero-light.jpg" width="2400" height="1476" alt="The Review Desk app: an inbox of reviews on the left, the request and the agent's summary for round 2 in the middle, and on the right only the lines that changed since round 1, with the reviewer's earlier comment placed above the fix.">
+            </picture>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="how" class="section">
+      <div class="wrap">
+        <p class="eyebrow">How it works</p>
+        <h2>Four steps, repeated until you approve.</h2>
+        <ol class="steps">
+          <li class="step">
+            <span class="num">1</span>
+            <h3>The agent submits its work</h3>
+            <p>From the repository it changed. Review Desk records every difference from the commit the agent started on: committed, staged, unstaged and new files, with both versions of each.</p>
+            <pre class="code"><code><span class="c-cmd">review-desk submit</span> --title <span class="c-str">"Keep drafts"</span> \
+  --request <span class="c-str">"Don't lose my draft"</span> \
+  --summary <span class="c-str">"Saved drafts per room"</span></code></pre>
+          </li>
+          <li class="step">
+            <span class="num">2</span>
+            <h3>You review it on your Mac</h3>
+            <p>The request, what to look for, the agent's summary and the diff are on one screen. Hover a line and click + to comment on it. When you're done, request changes or approve.</p>
+            <p class="keys"><kbd>⌘]</kbd> next file <kbd>⇧⌘R</kbd> request changes <kbd>⇧⌘A</kbd> approve</p>
+          </li>
+          <li class="step">
+            <span class="num">3</span>
+            <h3>The agent reads your feedback</h3>
+            <p>It waits until you decide, then gets every comment with its file, line and surrounding code, as Markdown it can follow without any other context.</p>
+            <pre class="code"><code><span class="c-cmd">review-desk feedback</span> 4 --wait 600</code></pre>
+          </li>
+          <li class="step">
+            <span class="num">4</span>
+            <h3>It resubmits, and you see the difference</h3>
+            <p>The next round opens on only what changed since the last one. Approve it, or go around again.</p>
+            <pre class="code"><code><span class="c-cmd">review-desk submit</span> --review 4 \
+  --summary <span class="c-str">"Fixed both comments"</span></code></pre>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section feature tinted">
+      <div class="wrap split">
+        <div class="copy">
+          <p class="eyebrow">Comments</p>
+          <h2>Comment where the problem is.</h2>
+          <p>Hover any line, click +, and write what should change. Comments collect on the round until you request changes, so the agent gets one complete set instead of a trickle of messages.</p>
+          <p>You can also comment on a whole file, or on the change as a whole.</p>
+        </div>
+        <figure class="shot crop">
+          <picture>
+            <source srcset="assets/comment-crop-dark.jpg" media="(prefers-color-scheme: dark)">
+            <img src="assets/comment-crop-light.jpg" width="1618" height="560" loading="lazy" alt="A diff of src/badge.ts with a comment under line 4: Add a test for exactly 99 and 100, the edges of the cap.">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section feature">
+      <div class="wrap split reverse">
+        <div class="copy">
+          <p class="eyebrow">What the agent receives</p>
+          <h2>Feedback an agent can act on.</h2>
+          <p>Each comment belongs to a file, a line and a round. The agent gets them with the code it was looking at, your original request, and the exact command for submitting the next round.</p>
+          <p>It works the same for any agent that can run a shell command, and it survives the agent losing its context.</p>
+        </div>
+        <div class="terminal" role="img" aria-label="Terminal output of review-desk feedback 2, listing two requested changes with a code excerpt.">
+          <div class="term-bar"><span></span><span></span><span></span><em>Terminal</em></div>
+<pre><span class="t-prompt">$</span> review-desk feedback 2
+<span class="t-h1"># Review #2 · Show who is typing</span>
+
+Repository: ~/code/sideband
+Original request: Show 'Maya is typing…' under the message list while someone types.
+
+Status: changes requested on round 1. Address all 2 items below, then submit round 2.
+
+<span class="t-h2">## 1. General</span>
+
+Please add a test for the timeout using fake timers.
+
+<span class="t-h2">## 2. src/typing.ts:3</span>
+
+<span class="t-dim">~~~
+  1 | import { Presence } from "./presence";
+  2 |</span>
+<span class="t-mark">&gt; 3 | const QUIET_AFTER_MS = 50;</span>
+<span class="t-dim">  4 |
+  5 | /** Tracks who is typing and stops showing them after a pause. */
+~~~</span>
+
+50 ms will make the indicator flicker between keystrokes. Around 3 seconds matches what people expect.
+
+When every item is addressed, submit from the repository:
+
+    <span class="t-cmd">review-desk submit --review 2 --summary "What you changed in response"</span></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section feature tinted">
+      <div class="wrap split">
+        <div class="copy">
+          <p class="eyebrow">Round 2 and later</p>
+          <h2>Only what changed since your last look.</h2>
+          <p>Checking a fix usually means reading the whole diff again. Review Desk compares the agent's rounds with each other, so the second round shows the fix and nothing else.</p>
+          <p>Your earlier comment sits between the line it flagged and the line that replaced it, so you can tell at a glance whether the agent did what you asked.</p>
+        </div>
+        <figure class="shot crop">
+          <picture>
+            <source srcset="assets/interdiff-dark.jpg" media="(prefers-color-scheme: dark)">
+            <img src="assets/interdiff-light.jpg" width="1618" height="820" loading="lazy" alt="Changes in src/rooms.ts since round 1: the removed line with a cast, the reviewer's round 1 comment about it, and the replacement line without the cast.">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <div class="cards">
+          <div class="card">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 2.5h5L16 13h5M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5l2.5-8Z"/></svg>
+            <h3>One inbox for every agent</h3>
+            <p>Claude Code, Codex, or anything else that can run a command. Reviews are grouped by who has to act next: you, or the agent.</p>
+          </div>
+          <div class="card">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <h3>Read-only by design</h3>
+            <p>Review Desk never commits, stages, resets or runs your project's code. Git's external diff and textconv helpers are switched off while it reads.</p>
+          </div>
+          <div class="card">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg>
+            <h3>Everything stays on your Mac</h3>
+            <p>Reviews live in one SQLite file, shared by the app and your agents. No account, no server, no network requests.</p>
+          </div>
+          <div class="card">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg>
+            <h3>Keyboard first</h3>
+            <p>Every action has a menu item and a shortcut, from moving between files to approving a round.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="agents" class="section tinted">
+      <div class="wrap split agents">
+        <div class="copy">
+          <p class="eyebrow">For agents</p>
+          <h2>Tell your agent once.</h2>
+          <p>Paste these instructions into <code>CLAUDE.md</code>, <code>AGENTS.md</code> or your agent's system prompt. From then on it submits work for review instead of reporting it as done.</p>
+          <p>The app has a button that copies them, and <code>review-desk guide</code> prints them.</p>
+        </div>
+        <div class="codeblock">
+          <button class="copy-button" type="button" data-copy="guide">Copy</button>
+<pre id="guide">Review Desk: guide for coding agents
+
+When you finish a task, submit it for review instead of reporting it as done.
+Run this from the repository you changed:
+
+    review-desk submit --title "Short name for the change" \
+        --request "The user's request, word for word" \
+        --summary "What you changed and how you checked it" \
+        --look-for "Something the reviewer should verify"
+
+--look-for can be repeated. The command prints a review number. Then wait:
+
+    review-desk feedback &lt;id&gt; --wait 600
+
+If the reviewer requests changes, the output lists every comment with the
+file, line, and surrounding code. Address all of them, then submit a new round:
+
+    review-desk submit --review &lt;id&gt; --summary "What you changed in response"
+
+Repeat until the status is approved. Do not commit, push, or merge before
+approval unless the user told you to.
+
+The diff compares HEAD at your first submit with the working tree, including
+untracked files. If you commit your work, pass --base with the commit or branch
+you started from. Later rounds reuse the first round's base.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="wrap narrow">
+        <p class="eyebrow">Install</p>
+        <h2>Build it from source.</h2>
+        <p>Review Desk needs macOS 15 or later, Rust, Git and the Xcode command-line tools. It's an early version, so there's no signed download yet.</p>
+        <div class="codeblock">
+          <button class="copy-button" type="button" data-copy="install">Copy</button>
+<pre id="install-code"><span class="c-cmd">git clone</span> https://github.com/Tmwakalasya/Review-Desk.git
+<span class="c-cmd">cd</span> Review-Desk
+<span class="c-cmd">cargo install</span> --path .   <span class="c-dim"># the review-desk command, for agents</span>
+<span class="c-cmd">make</span> app                 <span class="c-dim"># builds build/Review Desk.app</span>
+<span class="c-cmd">make</span> demo                <span class="c-dim"># opens the app on sample reviews</span></pre>
+        </div>
+        <p class="fine">Your real reviews live in <code>~/Library/Application Support/Review Desk/reviews.db</code>. The demo uses its own throwaway database.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span class="brand small"><img src="assets/icon-64.png" alt="" width="20" height="20">Review Desk</span>
+      <span>Built with Rust and SwiftUI</span>
+      <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/LICENSE">MIT License</a></span>
+      <span><a href="https://github.com/Tmwakalasya/Review-Desk">GitHub</a></span>
+    </div>
+  </footer>
+
+  <script>
+    document.querySelectorAll('[data-copy]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const id = button.dataset.copy === 'install' ? 'install-code' : button.dataset.copy;
+        try {
+          await navigator.clipboard.writeText(document.getElementById(id).innerText);
+          button.textContent = 'Copied';
+        } catch {
+          button.textContent = 'Select the text to copy';
+        }
+        setTimeout(() => { button.textContent = 'Copy'; }, 1800);
+      });
+    });
+  </script>
+</body>
+</html>

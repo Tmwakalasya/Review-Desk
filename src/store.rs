@@ -1,0 +1,803 @@
+//! Reviews, rounds, files and comments in one SQLite file. The CLI, agents and
+//! the Mac app all read and write the same database.
+use crate::Result;
+use crate::snapshot::{Change, FileChange, Snapshot};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SCHEMA_VERSION: i64 = 1;
+const MAX_COMMENT: usize = 20_000;
+
+const SCHEMA: &str = "
+CREATE TABLE reviews (
+    id         INTEGER PRIMARY KEY,
+    title      TEXT    NOT NULL,
+    request    TEXT,
+    look_for   TEXT    NOT NULL DEFAULT '[]',
+    repo_root  TEXT    NOT NULL,
+    agent      TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    closed_at  INTEGER
+);
+CREATE TABLE rounds (
+    id           INTEGER PRIMARY KEY,
+    review_id    INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    number       INTEGER NOT NULL,
+    summary      TEXT,
+    base         TEXT    NOT NULL,
+    head         TEXT,
+    branch       TEXT,
+    verdict      TEXT CHECK (verdict IN ('changes_requested', 'approved')),
+    verdict_at   INTEGER,
+    submitted_at INTEGER NOT NULL,
+    UNIQUE (review_id, number)
+);
+CREATE TABLE round_files (
+    id            INTEGER PRIMARY KEY,
+    round_id      INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+    position      INTEGER NOT NULL,
+    path          TEXT    NOT NULL,
+    previous_path TEXT,
+    change        TEXT    NOT NULL,
+    patch         TEXT,
+    notice        TEXT,
+    before        TEXT,
+    after         TEXT,
+    viewed        INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (round_id, path)
+);
+CREATE TABLE comments (
+    id         INTEGER PRIMARY KEY,
+    round_id   INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+    path       TEXT,
+    line       INTEGER,
+    side       TEXT CHECK (side IN ('new', 'old')),
+    body       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX comments_by_round ON comments(round_id);
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    NeedsReview,
+    ChangesRequested,
+    Approved,
+    Closed,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::NeedsReview => "needs review",
+            Status::ChangesRequested => "changes requested",
+            Status::Approved => "approved",
+            Status::Closed => "closed",
+        }
+    }
+
+    fn derive(closed_at: Option<i64>, latest: Option<Verdict>) -> Self {
+        match (closed_at, latest) {
+            (Some(_), _) => Status::Closed,
+            (None, None) => Status::NeedsReview,
+            (None, Some(Verdict::ChangesRequested)) => Status::ChangesRequested,
+            (None, Some(Verdict::Approved)) => Status::Approved,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    ChangesRequested,
+    Approved,
+}
+
+impl Verdict {
+    fn as_str(self) -> &'static str {
+        match self {
+            Verdict::ChangesRequested => "changes_requested",
+            Verdict::Approved => "approved",
+        }
+    }
+
+    fn parse(text: Option<String>) -> Result<Option<Self>> {
+        Ok(match text.as_deref() {
+            None => None,
+            Some("changes_requested") => Some(Verdict::ChangesRequested),
+            Some("approved") => Some(Verdict::Approved),
+            Some(other) => return Err(format!("Unknown verdict {other:?} in database").into()),
+        })
+    }
+}
+
+/// Which version of a file a line number refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// The working tree version (added and unchanged lines).
+    New,
+    /// The base version (removed lines).
+    Old,
+}
+
+impl Side {
+    fn as_str(self) -> &'static str {
+        match self {
+            Side::New => "new",
+            Side::Old => "old",
+        }
+    }
+
+    fn parse(text: Option<String>) -> Result<Option<Self>> {
+        Ok(match text.as_deref() {
+            None => None,
+            Some("new") => Some(Side::New),
+            Some("old") => Some(Side::Old),
+            Some(other) => return Err(format!("Unknown side {other:?} in database").into()),
+        })
+    }
+}
+
+pub struct NewReview<'a> {
+    pub title: &'a str,
+    pub request: Option<&'a str>,
+    pub look_for: &'a [String],
+    pub agent: Option<&'a str>,
+    pub summary: Option<&'a str>,
+}
+
+pub struct NewComment<'a> {
+    /// `None` comments on the change as a whole.
+    pub path: Option<&'a str>,
+    /// A 1-based line, on the given side of `path`.
+    pub line: Option<(i64, Side)>,
+    pub body: &'a str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Review {
+    pub id: i64,
+    pub title: String,
+    pub request: Option<String>,
+    pub look_for: Vec<String>,
+    pub repo_root: String,
+    pub agent: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub closed_at: Option<i64>,
+    pub status: Status,
+    pub rounds: Vec<RoundInfo>,
+}
+
+impl Review {
+    pub fn latest(&self) -> Result<&RoundInfo> {
+        self.rounds
+            .last()
+            .ok_or_else(|| format!("Review #{} has no rounds", self.id).into())
+    }
+
+    /// Short repository name for display.
+    pub fn repo_name(&self) -> &str {
+        Path::new(&self.repo_root)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&self.repo_root)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RoundInfo {
+    pub id: i64,
+    pub number: i64,
+    pub summary: Option<String>,
+    pub base: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub verdict: Option<Verdict>,
+    pub verdict_at: Option<i64>,
+    pub submitted_at: i64,
+    pub file_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RoundFile {
+    #[serde(flatten)]
+    pub file: FileChange,
+    pub viewed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Round {
+    pub info: RoundInfo,
+    pub files: Vec<RoundFile>,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Comment {
+    pub id: i64,
+    pub path: Option<String>,
+    pub line: Option<i64>,
+    pub side: Option<Side>,
+    pub body: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewSummary {
+    pub id: i64,
+    pub title: String,
+    pub repo_root: String,
+    pub agent: Option<String>,
+    pub status: Status,
+    pub rounds: i64,
+    pub files: i64,
+    pub updated_at: i64,
+}
+
+/// `REVIEW_DESK_DB` if set, otherwise the platform's application data folder.
+pub fn default_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("REVIEW_DESK_DB") {
+        return Ok(PathBuf::from(path));
+    }
+    let home = PathBuf::from(
+        std::env::var_os("HOME")
+            .ok_or("HOME is not set. Set REVIEW_DESK_DB to a database file.")?,
+    );
+    Ok(if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Review Desk/reviews.db")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("review-desk/reviews.db")
+    })
+}
+
+pub fn now() -> Result<i64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64)
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open_default() -> Result<Self> {
+        Self::open(&default_path()?)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            fs::create_dir_all(dir)
+                .map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
+        }
+        let mut conn = Connection::open(path)
+            .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        // WAL lets the app read while an agent's CLI call writes.
+        let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        // Another process may be creating the schema at the same moment.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        match version {
+            0 => {
+                tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            SCHEMA_VERSION => {}
+            newer => {
+                return Err(format!(
+                    "{} uses schema version {newer}; this Review Desk understands {SCHEMA_VERSION}. Update Review Desk.",
+                    path.display()
+                )
+                .into());
+            }
+        }
+        tx.commit()?;
+        Ok(Self { conn })
+    }
+
+    /// Create a review whose first round is `snapshot`. Returns the review ID.
+    pub fn create_review(&mut self, new: &NewReview, snapshot: &Snapshot) -> Result<i64> {
+        let now = now()?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO reviews (title, request, look_for, repo_root, agent, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![
+                new.title,
+                new.request,
+                serde_json::to_string(new.look_for)?,
+                snapshot.root,
+                new.agent,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        insert_round(&tx, id, 1, new.summary, snapshot, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Add the agent's next attempt. Returns the new round number.
+    pub fn add_round(
+        &mut self,
+        review_id: i64,
+        summary: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<i64> {
+        let now = now()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        match review.status {
+            Status::Approved => {
+                return Err(format!(
+                    "Review #{review_id} is already approved. Start a new review for more work."
+                )
+                .into());
+            }
+            Status::Closed => return Err(format!("Review #{review_id} is closed.").into()),
+            Status::NeedsReview | Status::ChangesRequested => {}
+        }
+        if snapshot.root != review.repo_root {
+            return Err(format!(
+                "Review #{review_id} belongs to {}, not {}.",
+                review.repo_root, snapshot.root
+            )
+            .into());
+        }
+        let number = review.latest()?.number + 1;
+        insert_round(&tx, review_id, number, summary, snapshot, now)?;
+        touch(&tx, review_id, now)?;
+        tx.commit()?;
+        Ok(number)
+    }
+
+    pub fn review(&self, id: i64) -> Result<Review> {
+        load_review(&self.conn, id)
+    }
+
+    /// Reviews, most recently updated first. Approved and closed reviews are
+    /// included only when `include_done` is set.
+    pub fn list(&self, include_done: bool) -> Result<Vec<ReviewSummary>> {
+        let mut statement = self.conn.prepare(
+            "SELECT r.id, r.title, r.repo_root, r.agent, r.updated_at, r.closed_at,
+                    (SELECT COUNT(*) FROM rounds x WHERE x.review_id = r.id),
+                    latest.verdict,
+                    (SELECT COUNT(*) FROM round_files f WHERE f.round_id = latest.id)
+             FROM reviews r
+             JOIN rounds latest ON latest.review_id = r.id
+              AND latest.number = (SELECT MAX(number) FROM rounds y WHERE y.review_id = r.id)
+             ORDER BY r.updated_at DESC, r.id DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?),
+                (
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ),
+            ))
+        })?;
+        let mut reviews = Vec::new();
+        for row in rows {
+            let ((id, title, repo_root, agent), (updated_at, closed_at, rounds, verdict, files)) =
+                row?;
+            let status = Status::derive(closed_at, Verdict::parse(verdict)?);
+            if include_done || matches!(status, Status::NeedsReview | Status::ChangesRequested) {
+                reviews.push(ReviewSummary {
+                    id,
+                    title,
+                    repo_root,
+                    agent,
+                    status,
+                    rounds,
+                    files,
+                    updated_at,
+                });
+            }
+        }
+        Ok(reviews)
+    }
+
+    /// A round with its files and comments; the latest round when `number` is `None`.
+    pub fn round(&self, review_id: i64, number: Option<i64>) -> Result<Round> {
+        let review = self.review(review_id)?;
+        let info = match number {
+            None => review.latest()?.clone(),
+            Some(number) => review
+                .rounds
+                .iter()
+                .find(|round| round.number == number)
+                .cloned()
+                .ok_or_else(|| format!("Review #{review_id} has no round {number}"))?,
+        };
+        let files = load_files(&self.conn, info.id)?;
+        let comments = load_comments(&self.conn, info.id)?;
+        Ok(Round {
+            info,
+            files,
+            comments,
+        })
+    }
+
+    /// Comment on the latest round. Returns the comment ID.
+    pub fn add_comment(&mut self, review_id: i64, comment: &NewComment) -> Result<i64> {
+        let body = comment.body.trim();
+        if body.is_empty() {
+            return Err("A comment needs some text.".into());
+        }
+        if body.chars().count() > MAX_COMMENT {
+            return Err(format!("Comments are limited to {MAX_COMMENT} characters.").into());
+        }
+        let now = now()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        if review.status == Status::Closed {
+            return Err(format!("Review #{review_id} is closed.").into());
+        }
+        let round = review.latest()?;
+        if let Some(path) = comment.path {
+            let files = load_files(&tx, round.id)?;
+            let file = files
+                .iter()
+                .find(|file| file.file.path == path)
+                .ok_or_else(|| {
+                    format!(
+                        "{path} is not part of round {} of review #{review_id}.",
+                        round.number
+                    )
+                })?;
+            if let Some((line, side)) = comment.line {
+                let text = match side {
+                    Side::New => file.file.after.as_deref(),
+                    Side::Old => file.file.before.as_deref(),
+                };
+                let version = match side {
+                    Side::New => "current",
+                    Side::Old => "base",
+                };
+                let text = text.ok_or_else(|| {
+                    format!("{path} has no readable {version} version to comment on by line. Leave a file comment instead.")
+                })?;
+                let count = text.lines().count() as i64;
+                if line < 1 || line > count {
+                    return Err(format!(
+                        "Line {line} is outside the {version} version of {path}, which has {count} lines."
+                    )
+                    .into());
+                }
+            }
+        } else if comment.line.is_some() {
+            return Err("A line comment needs a file.".into());
+        }
+        let (line, side) = comment.line.map_or((None, None), |(line, side)| {
+            (Some(line), Some(side.as_str()))
+        });
+        tx.execute(
+            "INSERT INTO comments (round_id, path, line, side, body, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![round.id, comment.path, line, side, body, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        touch(&tx, review_id, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Record the reviewer's decision on the latest round, with an optional
+    /// note to the agent. Returns the round number.
+    pub fn set_verdict(
+        &mut self,
+        review_id: i64,
+        verdict: Verdict,
+        note: Option<&str>,
+    ) -> Result<i64> {
+        let now = now()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        if review.status == Status::Closed {
+            return Err(format!("Review #{review_id} is closed.").into());
+        }
+        let round = review.latest()?;
+        let note = note.map(str::trim).filter(|note| !note.is_empty());
+        if let Some(note) = note {
+            tx.execute(
+                "INSERT INTO comments (round_id, body, created_at) VALUES (?1, ?2, ?3)",
+                params![round.id, note, now],
+            )?;
+        }
+        if verdict == Verdict::ChangesRequested && load_comments(&tx, round.id)?.is_empty() {
+            return Err(
+                "Say what should change: add a comment or a note before requesting changes.".into(),
+            );
+        }
+        tx.execute(
+            "UPDATE rounds SET verdict = ?1, verdict_at = ?2 WHERE id = ?3",
+            params![verdict.as_str(), now, round.id],
+        )?;
+        touch(&tx, review_id, now)?;
+        tx.commit()?;
+        Ok(round.number)
+    }
+
+    /// Mark a file in the latest round as viewed (or not) by the reviewer.
+    pub fn set_viewed(&mut self, review_id: i64, path: &str, viewed: bool) -> Result<()> {
+        let round = self.review(review_id)?.latest()?.id;
+        let changed = self.conn.execute(
+            "UPDATE round_files SET viewed = ?1 WHERE round_id = ?2 AND path = ?3",
+            params![viewed, round, path],
+        )?;
+        if changed == 0 {
+            return Err(
+                format!("{path} is not part of the latest round of review #{review_id}.").into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Remove a comment from the latest round, e.g. one written by mistake.
+    pub fn delete_comment(&mut self, review_id: i64, comment_id: i64) -> Result<()> {
+        let now = now()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        if review.status == Status::Closed {
+            return Err(format!("Review #{review_id} is closed.").into());
+        }
+        let removed = tx.execute(
+            "DELETE FROM comments WHERE id = ?1 AND round_id = ?2",
+            params![comment_id, review.latest()?.id],
+        )?;
+        if removed == 0 {
+            return Err(format!(
+                "Comment {comment_id} is not on the latest round of review #{review_id}."
+            )
+            .into());
+        }
+        touch(&tx, review_id, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn close(&mut self, review_id: i64) -> Result<()> {
+        let now = now()?;
+        let changed = self.conn.execute(
+            "UPDATE reviews SET closed_at = COALESCE(closed_at, ?1), updated_at = ?1 WHERE id = ?2",
+            params![now, review_id],
+        )?;
+        if changed == 0 {
+            return Err(format!("Review #{review_id} does not exist.").into());
+        }
+        Ok(())
+    }
+}
+
+fn touch(conn: &Connection, review_id: i64, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE reviews SET updated_at = ?1 WHERE id = ?2",
+        params![now, review_id],
+    )?;
+    Ok(())
+}
+
+fn insert_round(
+    conn: &Connection,
+    review_id: i64,
+    number: i64,
+    summary: Option<&str>,
+    snapshot: &Snapshot,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO rounds (review_id, number, summary, base, head, branch, submitted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            review_id,
+            number,
+            summary.map(str::trim).filter(|summary| !summary.is_empty()),
+            snapshot.base,
+            snapshot.head,
+            snapshot.branch,
+            now
+        ],
+    )?;
+    let round_id = conn.last_insert_rowid();
+    let mut statement = conn.prepare(
+        "INSERT INTO round_files (round_id, position, path, previous_path, change, patch, notice, before, after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    for (position, file) in snapshot.files.iter().enumerate() {
+        statement.execute(params![
+            round_id,
+            position as i64,
+            file.path,
+            file.previous_path,
+            file.change.as_str(),
+            file.patch,
+            file.notice,
+            file.before,
+            file.after
+        ])?;
+    }
+    Ok(())
+}
+
+fn load_review(conn: &Connection, id: i64) -> Result<Review> {
+    type Row = (
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        i64,
+        i64,
+        Option<i64>,
+    );
+    let row: Option<Row> = conn
+        .query_row(
+            "SELECT title, request, look_for, repo_root, agent, created_at, updated_at, closed_at
+             FROM reviews WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (title, request, look_for, repo_root, agent, created_at, updated_at, closed_at) =
+        row.ok_or_else(|| format!("Review #{id} does not exist."))?;
+    let rounds = load_rounds(conn, id)?;
+    let status = Status::derive(closed_at, rounds.last().and_then(|round| round.verdict));
+    Ok(Review {
+        id,
+        title,
+        request,
+        look_for: serde_json::from_str(&look_for)?,
+        repo_root,
+        agent,
+        created_at,
+        updated_at,
+        closed_at,
+        status,
+        rounds,
+    })
+}
+
+fn load_rounds(conn: &Connection, review_id: i64) -> Result<Vec<RoundInfo>> {
+    let mut statement = conn.prepare(
+        "SELECT r.id, r.number, r.summary, r.base, r.head, r.branch, r.verdict, r.verdict_at,
+                r.submitted_at, (SELECT COUNT(*) FROM round_files f WHERE f.round_id = r.id)
+         FROM rounds r WHERE r.review_id = ?1 ORDER BY r.number",
+    )?;
+    let rows = statement.query_map([review_id], |row| {
+        Ok((
+            (
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ),
+            (
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+            ),
+        ))
+    })?;
+    let mut rounds = Vec::new();
+    for row in rows {
+        let (
+            (id, number, summary, base, head),
+            (branch, verdict, verdict_at, submitted_at, file_count),
+        ) = row?;
+        rounds.push(RoundInfo {
+            id,
+            number,
+            summary,
+            base,
+            head,
+            branch,
+            verdict: Verdict::parse(verdict)?,
+            verdict_at,
+            submitted_at,
+            file_count,
+        });
+    }
+    Ok(rounds)
+}
+
+fn load_files(conn: &Connection, round_id: i64) -> Result<Vec<RoundFile>> {
+    let mut statement = conn.prepare(
+        "SELECT path, previous_path, change, patch, notice, before, after, viewed
+         FROM round_files WHERE round_id = ?1 ORDER BY position",
+    )?;
+    let rows = statement.query_map([round_id], |row| {
+        Ok((
+            (
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+                row.get(3)?,
+            ),
+            (row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?),
+        ))
+    })?;
+    let mut files = Vec::new();
+    for row in rows {
+        let ((path, previous_path, change, patch), (notice, before, after, viewed)) = row?;
+        files.push(RoundFile {
+            file: FileChange {
+                path,
+                previous_path,
+                change: Change::parse(&change)
+                    .ok_or_else(|| format!("Unknown change type {change:?} in database"))?,
+                patch,
+                notice,
+                before,
+                after,
+            },
+            viewed,
+        });
+    }
+    Ok(files)
+}
+
+fn load_comments(conn: &Connection, round_id: i64) -> Result<Vec<Comment>> {
+    let mut statement = conn.prepare(
+        "SELECT id, path, line, side, body, created_at FROM comments
+         WHERE round_id = ?1 ORDER BY id",
+    )?;
+    let rows = statement.query_map([round_id], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+        ))
+    })?;
+    let mut comments = Vec::new();
+    for row in rows {
+        let (id, path, line, side, body, created_at) = row?;
+        comments.push(Comment {
+            id,
+            path,
+            line,
+            side: Side::parse(side)?,
+            body,
+            created_at,
+        });
+    }
+    Ok(comments)
+}

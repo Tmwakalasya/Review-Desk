@@ -1,0 +1,163 @@
+import CReviewDesk
+import Foundation
+
+// Mirrors of the Rust types in src/store.rs, src/snapshot.rs and src/interdiff.rs.
+
+enum ReviewStatus: String, Codable, Hashable {
+    case needsReview = "needs_review"
+    case changesRequested = "changes_requested"
+    case approved
+    case closed
+}
+
+enum Verdict: String, Codable, Hashable {
+    case changesRequested = "changes_requested"
+    case approved
+}
+
+enum Side: String, Codable, Hashable {
+    case new
+    case old
+}
+
+enum ChangeKind: String, Codable, Hashable {
+    case added, modified, deleted, renamed
+    case typeChanged = "type_changed"
+}
+
+struct ReviewSummary: Codable, Identifiable, Hashable {
+    let id: Int64
+    let title: String
+    let repoRoot: String
+    let agent: String?
+    let status: ReviewStatus
+    let rounds: Int64
+    let files: Int64
+    let updatedAt: Int64
+
+    var repoName: String { URL(fileURLWithPath: repoRoot).lastPathComponent }
+}
+
+struct Review: Codable, Hashable {
+    let id: Int64
+    let title: String
+    let request: String?
+    let lookFor: [String]
+    let repoRoot: String
+    let agent: String?
+    let createdAt: Int64
+    let updatedAt: Int64
+    let closedAt: Int64?
+    let status: ReviewStatus
+    let rounds: [RoundInfo]
+
+    var repoName: String { URL(fileURLWithPath: repoRoot).lastPathComponent }
+    var latestNumber: Int64 { rounds.last?.number ?? 1 }
+}
+
+struct RoundInfo: Codable, Hashable, Identifiable {
+    let id: Int64
+    let number: Int64
+    let summary: String?
+    let base: String
+    let head: String?
+    let branch: String?
+    let verdict: Verdict?
+    let verdictAt: Int64?
+    let submittedAt: Int64
+    let fileCount: Int64
+}
+
+struct RoundFile: Codable, Hashable, Identifiable {
+    let path: String
+    let previousPath: String?
+    let change: ChangeKind
+    let patch: String?
+    let notice: String?
+    let before: String?
+    let after: String?
+    var viewed: Bool
+
+    var id: String { path }
+}
+
+struct Comment: Codable, Hashable, Identifiable {
+    let id: Int64
+    let path: String?
+    let line: Int64?
+    let side: Side?
+    let body: String
+    let createdAt: Int64
+}
+
+struct Round: Codable, Hashable {
+    let info: RoundInfo
+    var files: [RoundFile]
+    let comments: [Comment]
+}
+
+enum InterdiffKind: String, Codable, Hashable {
+    case changed, created, removed, unreadable
+}
+
+struct InterdiffFile: Codable, Hashable, Identifiable {
+    let path: String
+    let kind: InterdiffKind
+    let patch: String?
+    let backToBase: Bool
+
+    var id: String { path }
+}
+
+struct Interdiff: Codable, Hashable {
+    let earlier: Int64
+    let baseMoved: Bool
+    let files: [InterdiffFile]
+}
+
+struct CommentAdded: Decodable { let id: Int64 }
+struct VerdictRecorded: Decodable { let round: Int64 }
+struct Nothing: Decodable {}
+
+struct CoreError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Calls into the Rust core (src/bridge.rs) with a JSON request.
+enum Core {
+    /// `nil` uses the same database as the command-line tool.
+    static var databasePath: String?
+
+    private struct Success<T: Decodable>: Decodable { let ok: T }
+    private struct Failure: Decodable { let error: String }
+
+    static func call<T: Decodable>(_ request: [String: Any], as type: T.Type = T.self) throws -> T {
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+        let response: UnsafeMutablePointer<CChar>? = json.withCString { request in
+            guard let databasePath else { return review_desk_call(nil, request) }
+            return databasePath.withCString { review_desk_call($0, request) }
+        }
+        guard let response else { throw CoreError(message: "The Review Desk core returned nothing.") }
+        defer { review_desk_free(response) }
+        let data = Data(bytes: response, count: strlen(response))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        if let failure = try? decoder.decode(Failure.self, from: data) {
+            throw CoreError(message: failure.error)
+        }
+        return try decoder.decode(Success<T>.self, from: data).ok
+    }
+}
+
+func ago(_ timestamp: Int64) -> String {
+    let seconds = max(0, Int64(Date().timeIntervalSince1970) - timestamp)
+    switch seconds {
+    case ..<60: return "just now"
+    case ..<3600: return "\(seconds / 60)m ago"
+    case ..<86400: return "\(seconds / 3600)h ago"
+    default: return "\(seconds / 86400)d ago"
+    }
+}
+
+func shortID(_ id: String) -> String { String(id.prefix(7)) }
