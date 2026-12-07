@@ -2,13 +2,14 @@
 //! a base commit and the working tree, with its patch and both versions of the
 //! text. Like `git::capture`, this only reads the repository.
 use crate::Result;
-use crate::git::{git, line, optional_line, run};
+use crate::git::{MAX_GIT_OUTPUT, git, line, optional_line, run_with_input};
 use serde::Serialize;
 use similar::TextDiff;
-use std::ffi::OsStr;
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Each side of a file is kept up to this size so a viewer can show full context.
 pub const MAX_CONTENT: u64 = 512 * 1024;
@@ -146,7 +147,6 @@ struct Entry {
     old_blob: Option<String>,
     submodule: bool,
     conflict: bool,
-    untracked: bool,
 }
 
 fn tracked_changes(root: &Path, base: &str) -> Result<Vec<u8>> {
@@ -167,7 +167,17 @@ fn tracked_changes(root: &Path, base: &str) -> Result<Vec<u8>> {
 }
 
 fn untracked_files(root: &Path) -> Result<Vec<u8>> {
-    git(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+    // Finder metadata is never part of anyone's change, but few repositories ignore it.
+    git(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--exclude=.DS_Store",
+            "-z",
+        ],
+    )
 }
 
 fn next_text<'a>(fields: &mut impl Iterator<Item = &'a [u8]>) -> Result<String> {
@@ -217,7 +227,6 @@ fn parse_raw(bytes: &[u8]) -> Result<Vec<Entry>> {
             old_blob: (!old_id.bytes().all(|byte| byte == b'0')).then(|| old_id.to_owned()),
             submodule: old_mode == "160000" || new_mode == "160000",
             conflict,
-            untracked: false,
         });
     }
     Ok(entries)
@@ -246,12 +255,71 @@ fn too_large(side: &str, bytes: u64) -> Content {
     ))
 }
 
-fn read_blob(root: &Path, id: &str) -> Result<Content> {
-    let size: u64 = line(git(root, &["cat-file", "-s", id])?)?.parse()?;
-    if size > MAX_CONTENT {
-        return Ok(too_large("Base", size));
+/// Every base version by object ID, read through two `git cat-file` processes
+/// however many files changed: one for sizes, one for the contents worth keeping.
+fn read_blobs(root: &Path, ids: &[&str]) -> Result<HashMap<String, Content>> {
+    let mut contents = HashMap::new();
+    if ids.is_empty() {
+        return Ok(contents);
     }
-    Ok(classify(git(root, &["cat-file", "blob", id])?, "Base"))
+    let request = |ids: &[&str]| {
+        ids.iter()
+            .flat_map(|id| format!("{id}\n").into_bytes())
+            .collect()
+    };
+    let sizes = run_with_input(
+        root,
+        &["cat-file", "--batch-check"],
+        request(ids),
+        MAX_GIT_OUTPUT,
+    )?;
+    let mut wanted = Vec::new();
+    for line in String::from_utf8(sizes)?.lines() {
+        match line.split(' ').collect::<Vec<_>>()[..] {
+            [id, "blob", size] => {
+                let size: u64 = size.parse()?;
+                if size > MAX_CONTENT {
+                    contents.insert(id.to_owned(), too_large("Base", size));
+                } else {
+                    wanted.push(id.to_owned());
+                }
+            }
+            [id, kind, _] => {
+                contents.insert(
+                    id.to_owned(),
+                    Content::Unavailable(format!("Base version is a Git {kind}, not a file.")),
+                );
+            }
+            _ => return Err(format!("Git could not read a base version: {line}").into()),
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(contents);
+    }
+    let wanted_refs: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let cap = wanted.len() as u64 * (MAX_CONTENT + 128);
+    let output = run_with_input(root, &["cat-file", "--batch"], request(&wanted_refs), cap)?;
+    // Each object is "<id> <type> <size>\n<content>\n", in request order.
+    let mut rest = &output[..];
+    for id in wanted {
+        let newline = rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or("Git returned truncated batch output")?;
+        let header = std::str::from_utf8(&rest[..newline])?;
+        let size: usize = header
+            .rsplit(' ')
+            .next()
+            .ok_or("Git returned an invalid batch header")?
+            .parse()?;
+        let (start, end) = (newline + 1, newline + 1 + size);
+        if rest.len() <= end {
+            return Err("Git returned truncated batch output".into());
+        }
+        contents.insert(id, classify(rest[start..end].to_vec(), "Base"));
+        rest = &rest[end + 1..];
+    }
+    Ok(contents)
 }
 
 fn read_working_file(root: &Path, relative: &str) -> Result<Content> {
@@ -284,88 +352,113 @@ fn read_working_file(root: &Path, relative: &str) -> Result<Content> {
     Ok(classify(bytes, "Working tree"))
 }
 
-fn keep_text(content: Content, notices: &mut Vec<String>) -> Option<String> {
-    match content {
-        Content::Text(text) => Some(text),
-        Content::Unavailable(notice) => {
-            notices.push(notice);
-            None
+/// Each side of a file: missing (added or deleted), text, or not comparable.
+enum Version {
+    Absent,
+    Text(String),
+    Unreadable,
+}
+
+impl Version {
+    fn from(content: Content, notices: &mut Vec<String>) -> Self {
+        match content {
+            Content::Text(text) => Version::Text(text),
+            Content::Unavailable(notice) => {
+                notices.push(notice);
+                Version::Unreadable
+            }
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Version::Text(text) => Some(text),
+            Version::Absent | Version::Unreadable => None,
         }
     }
 }
 
-fn tracked_patch(root: &Path, base: &str, entry: &Entry) -> Result<Option<String>> {
-    let mut args: Vec<&OsStr> = [
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--find-renames",
-        "--submodule=short",
-        "--unified=3",
-        base,
-        "--",
-        entry.path.as_str(),
-    ]
-    .into_iter()
-    .map(OsStr::new)
-    .collect();
-    if let Some(previous) = &entry.previous_path {
-        args.push(OsStr::new(previous));
+/// A unified diff built from exactly the two texts that are stored, so the
+/// patch and the before/after versions can never disagree.
+fn build_patch(
+    old_path: &str,
+    new_path: &str,
+    before: &Version,
+    after: &Version,
+) -> Option<String> {
+    let label = |version: &Version, prefix: &str, path: &str| match version {
+        Version::Absent => "/dev/null".to_owned(),
+        _ => format!("{prefix}/{path}"),
+    };
+    if matches!(before, Version::Unreadable) || matches!(after, Version::Unreadable) {
+        return None;
     }
-    let bytes = run(root, &args, false)?.ok_or("Missing diff output")?;
-    Ok(String::from_utf8(bytes)
-        .ok()
-        .filter(|text| !text.is_empty()))
-}
-
-fn new_file_patch(path: &str, text: &str) -> String {
-    let diff = TextDiff::from_lines("", text)
+    let diff = TextDiff::configure()
+        .timeout(Duration::from_secs(2))
+        .diff_lines(before.text().unwrap_or(""), after.text().unwrap_or(""));
+    let body = diff
         .unified_diff()
         .context_radius(3)
-        .header("/dev/null", &format!("b/{path}"))
+        .header(&label(before, "a", old_path), &label(after, "b", new_path))
         .to_string();
-    format!("diff --git a/{path} b/{path}\nnew file, not tracked by Git yet\n{diff}")
+    (!body.is_empty()).then(|| format!("diff --git a/{old_path} b/{new_path}\n{body}"))
 }
 
-fn read_entry(root: &Path, base: &str, entry: &Entry) -> Result<FileChange> {
+fn read_entry(root: &Path, entry: &Entry, blobs: &HashMap<String, Content>) -> Result<FileChange> {
     let mut notices = Vec::new();
     let before = match (&entry.old_blob, entry.submodule) {
-        (Some(id), false) => keep_text(read_blob(root, id)?, &mut notices),
-        _ => None,
+        (_, true) => Version::Unreadable,
+        (None, false) => Version::Absent,
+        (Some(id), false) => match blobs.get(id) {
+            Some(Content::Text(text)) => Version::Text(text.clone()),
+            Some(Content::Unavailable(notice)) => {
+                notices.push(notice.clone());
+                Version::Unreadable
+            }
+            None => {
+                return Err(
+                    format!("Git did not return the base version of {}", entry.path).into(),
+                );
+            }
+        },
     };
-    let after = if entry.change == Change::Deleted || entry.submodule {
-        None
+    // The working file is read once; its patch is built from this same text.
+    let after = if entry.submodule {
+        Version::Unreadable
+    } else if entry.change == Change::Deleted {
+        Version::Absent
     } else {
-        keep_text(read_working_file(root, &entry.path)?, &mut notices)
+        Version::from(read_working_file(root, &entry.path)?, &mut notices)
     };
+    let old_path = entry.previous_path.as_deref().unwrap_or(&entry.path);
+    let patch = build_patch(old_path, &entry.path, &before, &after);
     if entry.submodule {
         notices
             .push("Submodule: only the recorded commit changed; its files are not shown.".into());
+    } else if patch.is_none()
+        && !matches!(before, Version::Unreadable)
+        && !matches!(after, Version::Unreadable)
+    {
+        notices.push(
+            match entry.change {
+                Change::Renamed => "Renamed with no content changes.",
+                _ if after.text() == Some("") => "Empty file.",
+                _ => "No content changes.",
+            }
+            .into(),
+        );
     }
     if entry.conflict {
         notices.push("Unresolved merge conflict.".into());
     }
-    let patch = if entry.untracked {
-        match after.as_deref() {
-            Some("") => {
-                notices.push("Empty file.".into());
-                None
-            }
-            Some(text) => Some(new_file_patch(&entry.path, text)),
-            None => None,
-        }
-    } else {
-        tracked_patch(root, base, entry)?
-    };
     Ok(FileChange {
         path: entry.path.clone(),
         previous_path: entry.previous_path.clone(),
         change: entry.change,
         patch,
         notice: (!notices.is_empty()).then(|| notices.join(" ")),
-        before,
-        after,
+        before: before.text().map(str::to_owned),
+        after: after.text().map(str::to_owned),
     })
 }
 
@@ -410,7 +503,6 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
             old_blob: None,
             submodule: false,
             conflict: false,
-            untracked: true,
         });
     }
     if entries.len() > MAX_FILES {
@@ -420,9 +512,15 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
         )
         .into());
     }
+    let ids: Vec<&str> = entries
+        .iter()
+        .filter(|entry| !entry.submodule)
+        .filter_map(|entry| entry.old_blob.as_deref())
+        .collect();
+    let blobs = read_blobs(root, &ids)?;
     let files = entries
         .iter()
-        .map(|entry| read_entry(root, base, entry))
+        .map(|entry| read_entry(root, entry, &blobs))
         .collect::<Result<Vec<_>>>()?;
     // Catch files appearing, disappearing or HEAD moving mid-capture. Content-only
     // writes to already-changed files can still race: pause agents while submitting.

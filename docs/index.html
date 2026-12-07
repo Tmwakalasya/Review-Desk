@@ -13,6 +13,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="author" content="Tuntufye Mwakalasya">
   <meta name="theme-color" content="#FBFAF8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#121116" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/png" href="assets/icon-64.png">
@@ -60,10 +61,36 @@
       </div>
     </section>
 
+    <section class="section why">
+      <div class="wrap">
+        <p class="eyebrow">Why not a pull request?</p>
+        <h2>Review before anything leaves your machine.</h2>
+        <div class="cards three">
+          <div class="card">
+            <h3>Nothing is pushed</h3>
+            <p>Review Desk reads your local working copy. The agent never needs push access, and half-finished work never reaches your team's review queue.</p>
+          </div>
+          <div class="card">
+            <h3>The agent waits for you</h3>
+            <p>It blocks on <code>review-desk feedback</code> until you decide, then gets every comment with the code it's about, instead of you pasting notes into chat.</p>
+          </div>
+          <div class="card">
+            <h3>Round 2 is just the fix</h3>
+            <p>Rounds are compared with each other, with no force-push noise. Your earlier comments sit next to the lines they were about.</p>
+          </div>
+        </div>
+        <p class="aside">When you're happy, commit and open the pull request as usual. Review Desk is the loop between you and the agent; the pull request is for your team.</p>
+      </div>
+    </section>
+
     <section id="how" class="section">
       <div class="wrap">
         <p class="eyebrow">How it works</p>
         <h2>Four steps, repeated until you approve.</h2>
+        <figure class="loop">
+          <video src="assets/loop.mp4" poster="assets/loop-poster.jpg" width="1600" height="900" autoplay muted loop playsinline preload="metadata"
+            aria-label="Twenty-second recording: the agent submits in a terminal, the reviewer comments on a line in Review Desk and requests changes, the agent receives the comment, fixes it, runs the tests and resubmits, and round 2 shows only the fix before the reviewer approves."></video>
+        </figure>
         <ol class="steps">
           <li class="step">
             <span class="num">1</span>
@@ -82,8 +109,8 @@
           <li class="step">
             <span class="num">3</span>
             <h3>The agent reads your feedback</h3>
-            <p>It waits until you decide, then gets every comment with its file, line and surrounding code, as Markdown it can follow without any other context.</p>
-            <pre class="code"><code><span class="c-cmd">review-desk feedback</span> 4 --wait 600</code></pre>
+            <p>It waits until you decide, then gets every comment with its file, line and surrounding code. The exit status says what happened, and <code>--json</code> gives structured output.</p>
+            <pre class="code"><code><span class="c-cmd">review-desk feedback</span> 4 --wait 90</code></pre>
           </li>
           <li class="step">
             <span class="num">4</span>
@@ -220,7 +247,11 @@ Run this from the repository you changed:
 
 --look-for can be repeated. The command prints a review number. Then wait:
 
-    review-desk feedback &lt;id&gt; --wait 600
+    review-desk feedback &lt;id&gt; --wait 90
+
+The exit status says what happened: 0 approved, 3 changes requested,
+4 still waiting (run the same command again), 5 closed. Add --json for
+structured output instead of Markdown.
 
 If the reviewer requests changes, the output lists every comment with the
 file, line, and surrounding code. Address all of them, then submit a new round:
@@ -240,8 +271,12 @@ you started from. Later rounds reuse the first round's base.</pre>
     <section id="install" class="section">
       <div class="wrap narrow">
         <p class="eyebrow">Install</p>
-        <h2>Build it from source.</h2>
-        <p>Review Desk needs macOS 15 or later, Rust, Git and the Xcode command-line tools. It's an early version, so there's no signed download yet.</p>
+        <h2>Download it, or build it.</h2>
+        <p>Review Desk needs macOS 15 or later. The download has the app and the <code>review-desk</code> command; <code>INSTALL.txt</code> inside says where each goes.</p>
+        <div class="actions left">
+          <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac (Apple silicon) <span class="arrow" aria-hidden="true">→</span></a>
+        </div>
+        <p class="fine">It's an early version and not signed yet, so the first time, right-click the app and choose Open. To build it yourself instead, you need Rust, Git and the Xcode command-line tools:</p>
         <div class="codeblock">
           <button class="copy-button" type="button" data-copy="install">Copy</button>
 <pre id="install-code"><span class="c-cmd">git clone</span> https://github.com/Tmwakalasya/Review-Desk.git
@@ -258,13 +293,17 @@ you started from. Later rounds reuse the first round's base.</pre>
   <footer class="footer">
     <div class="wrap footer-inner">
       <span class="brand small"><img src="assets/icon-64.png" alt="" width="20" height="20">Review Desk</span>
-      <span>Built with Rust and SwiftUI</span>
+      <span>Built by <a class="author" href="https://github.com/Tmwakalasya">Tuntufye Mwakalasya</a> with Rust and SwiftUI</span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/LICENSE">MIT License</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk">GitHub</a></span>
     </div>
   </footer>
 
   <script>
+    // Respect reduced motion: show the poster frame instead of playing.
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.querySelectorAll('video[autoplay]').forEach((video) => { video.removeAttribute('autoplay'); video.pause(); video.controls = true; });
+    }
     document.querySelectorAll('[data-copy]').forEach((button) => {
       button.addEventListener('click', async () => {
         const id = button.dataset.copy === 'install' ? 'install-code' : button.dataset.copy;

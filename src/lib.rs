@@ -22,7 +22,11 @@ Run this from the repository you changed:
 
 --look-for can be repeated. The command prints a review number. Then wait:
 
-    review-desk feedback <id> --wait 600
+    review-desk feedback <id> --wait 90
+
+The exit status says what happened: 0 approved, 3 changes requested,
+4 still waiting (run the same command again), 5 closed. Add --json for
+structured output instead of Markdown.
 
 If the reviewer requests changes, the output lists every comment with the
 file, line, and surrounding code. Address all of them, then submit a new round:

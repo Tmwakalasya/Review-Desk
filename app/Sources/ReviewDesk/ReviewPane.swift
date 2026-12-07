@@ -71,15 +71,22 @@ private struct FlowFacts: View {
     let facts: [(String, String)]
 
     var body: some View {
-        HStack(spacing: 12) {
-            ForEach(facts, id: \.1) { symbol, text in
-                Label(text, systemImage: symbol)
-                    .labelStyle(FactLabelStyle())
-            }
+        // One row when it fits; otherwise one fact per line, never truncated.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { labels }
+            VStack(alignment: .leading, spacing: 4) { labels }
         }
         .font(.system(size: 11.5))
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
+    }
+
+    private var labels: some View {
+        ForEach(facts, id: \.1) { symbol, text in
+            Label(text, systemImage: symbol)
+                .labelStyle(FactLabelStyle())
+                .fixedSize()
+        }
     }
 }
 

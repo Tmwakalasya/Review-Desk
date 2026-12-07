@@ -104,7 +104,12 @@ struct ContentView: View {
 
     private var subtitle: String {
         let waiting = model.reviews.filter { $0.status == .needsReview }.count
-        return waiting == 0 ? "Nothing waiting" : "\(waiting) waiting for you"
+        let count = waiting == 0 ? "Nothing waiting" : "\(waiting) waiting for you"
+        // Make it obvious when this window is not showing your real reviews.
+        // Screenshots (for docs and demos) show the window as a user would see it.
+        guard let path = Core.databasePath, LaunchOptions.current.snapshot == nil else { return count }
+        let label = path.contains("review-desk-demo") ? "Demo data" : "Database: \(path)"
+        return "\(label) · \(count)"
     }
 }
 

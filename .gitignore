@@ -4,3 +4,4 @@
 /reports/
 /review-desk-*.html
 .DS_Store
+/dist/

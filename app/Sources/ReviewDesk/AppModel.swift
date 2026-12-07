@@ -4,6 +4,9 @@ import SwiftUI
 
 /// A comment being written: on a line, on a file, or on the whole change.
 struct Draft: Equatable {
+    /// The round on screen when writing began; the core rejects the comment if
+    /// a newer round has arrived since.
+    var round: Int64
     var path: String?
     var line: Int64?
     var side: Side?
@@ -59,7 +62,11 @@ final class AppModel {
         return round.info.number == review.latestNumber
     }
 
-    var canComment: Bool { isLatestRound && review?.status != .closed }
+    /// Comments belong to the latest round, and only until it is decided:
+    /// the agent acts on a decision the moment it appears.
+    var canComment: Bool {
+        isLatestRound && review?.status != .closed && round?.info.verdict == nil
+    }
     var canDecide: Bool { isLatestRound && review?.status == .needsReview }
     var canRequestChanges: Bool { canDecide && !(round?.comments.isEmpty ?? true) }
     var showingInterdiff: Bool { onlySinceLastRound && interdiff != nil }
@@ -68,6 +75,9 @@ final class AppModel {
         if showingInterdiff, let interdiff { return interdiff.files.map(\.path) }
         return round?.files.map(\.path) ?? []
     }
+
+    /// The round on screen. Every write sends it, like an HTTP If-Match header.
+    private var shownRound: Int64 { round?.info.number ?? 0 }
 
     var generalComments: [Comment] { round?.comments.filter { $0.path == nil } ?? [] }
     var earlierGeneralComments: [Comment] { showingInterdiff ? earlierComments.filter { $0.path == nil } : [] }
@@ -154,6 +164,13 @@ final class AppModel {
             let wasOnLatest = selectedRound == nil || selectedRound == previousLatest
             let newRound = previousLatest != nil && previousLatest != fresh.latestNumber
             review = fresh
+            // Never pull the screen away from a comment being written. The draft
+            // stays on its round, and the core refuses it if that round is stale.
+            if keepPosition, newRound, let draft {
+                show("Round \(fresh.latestNumber) arrived while you were writing on round \(draft.round).")
+                try loadRound(keepFile: selectedFile)
+                return
+            }
             if !keepPosition || wasOnLatest { selectedRound = fresh.latestNumber }
             // A new round opens on what changed since the last one you saw.
             if !keepPosition || (newRound && wasOnLatest) {
@@ -211,7 +228,8 @@ final class AppModel {
               let viewed = round.map({ !$0.files[index].viewed })
         else { return }
         do {
-            let _: Nothing = try Core.call(["op": "viewed", "id": id, "path": path, "viewed": viewed])
+            let _: Nothing = try Core.call(
+                ["op": "viewed", "id": id, "round": shownRound, "path": path, "viewed": viewed])
             round?.files[index].viewed = viewed
         } catch {
             show(error)
@@ -224,12 +242,13 @@ final class AppModel {
 
     func startComment(path: String?, line: Int64? = nil, side: Side? = nil) {
         guard canComment else { return }
-        draft = Draft(path: path, line: line, side: side)
+        guard let number = round?.info.number else { return }
+        draft = Draft(round: number, path: path, line: line, side: side)
     }
 
     func submitDraft() {
         guard let id = selectedReviewID, let draft else { return }
-        var request: [String: Any] = ["op": "comment", "id": id, "body": draft.text]
+        var request: [String: Any] = ["op": "comment", "id": id, "round": draft.round, "body": draft.text]
         if let path = draft.path { request["path"] = path }
         if let line = draft.line {
             request["line"] = line
@@ -248,7 +267,8 @@ final class AppModel {
     func delete(_ comment: Comment) {
         guard let id = selectedReviewID else { return }
         do {
-            let _: Nothing = try Core.call(["op": "delete_comment", "id": id, "comment": comment.id])
+            let _: Nothing = try Core.call(
+                ["op": "delete_comment", "id": id, "round": shownRound, "comment": comment.id])
             reload(keepPosition: true)
             refreshList()
         } catch {
@@ -259,7 +279,8 @@ final class AppModel {
     func decide(_ verdict: Verdict) {
         guard let id = selectedReviewID, canDecide else { return }
         do {
-            let _: VerdictRecorded = try Core.call(["op": "verdict", "id": id, "verdict": verdict.rawValue])
+            let _: VerdictRecorded = try Core.call(
+                ["op": "verdict", "id": id, "round": shownRound, "verdict": verdict.rawValue])
             draft = nil
             reload(keepPosition: true)
             refreshList()

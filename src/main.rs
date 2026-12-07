@@ -16,17 +16,21 @@ For agents
                                Submit the working copy as a new review
   submit --review ID [--summary TEXT] [--base REV]
                                Submit the next round of an existing review
-  feedback ID [--wait SECONDS] Print the reviewer's decision as Markdown
+  feedback ID [--wait SECONDS] [--json]
+                               The reviewer's decision. Exit status: 0 approved,
+                               3 changes requested, 4 still waiting, 5 closed
   guide                        How an agent should use Review Desk
 
 For reviewers
   list [--all]                 Open reviews (--all includes approved and closed)
   show ID [--round N] [--diff] A review, its files and comments
   interdiff ID [--round N]     What changed since the previous round
-  comment ID [--file PATH [--line N | --old-line N]] TEXT
-                               Comment on the latest round
-  request-changes ID [NOTE]    Send the comments back to the agent
-  approve ID [NOTE]            Accept the latest round
+  comment ID [--round N] [--file PATH [--line N | --old-line N]] TEXT
+                               Comment on the round you read
+  request-changes ID [--round N] [NOTE]
+                               Send the comments back to the agent
+  approve ID [--round N] [NOTE]
+                               Accept the round you read
   close ID                     Stop a review without approving it
 
 Other
@@ -34,18 +38,23 @@ Other
   db                           Print the database path
 
 Diffs compare a base commit (HEAD when the review starts) with the working tree,
-including untracked files. Review Desk never commits, stages, or runs project
-code. Data: REVIEW_DESK_DB, or ~/Library/Application Support/Review Desk/reviews.db
+including untracked files. Once a review has several rounds, reviewer commands
+need --round, so a decision can never land on a round you haven't read.
+Review Desk never commits, stages, or runs project code. Data: REVIEW_DESK_DB, or ~/Library/Application Support/Review Desk/reviews.db
 ";
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("review-desk: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(code) => std::process::exit(i32::from(code)),
+        Err(error) => {
+            eprintln!("review-desk: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<()> {
+/// Runs one command and returns its exit status.
+fn run() -> Result<u8> {
     let args = env::args_os()
         .skip(1)
         .map(|arg| {
@@ -55,7 +64,7 @@ fn run() -> Result<()> {
         .collect::<std::result::Result<Vec<String>, String>>()?;
     let Some((command, rest)) = args.split_first() else {
         print!("{HELP}");
-        return Ok(());
+        return Ok(0);
     };
     if rest
         .iter()
@@ -63,7 +72,7 @@ fn run() -> Result<()> {
         .any(|arg| arg == "-h" || arg == "--help")
     {
         print!("{HELP}");
-        return Ok(());
+        return Ok(0);
     }
     match command.as_str() {
         "-h" | "--help" | "help" => print!("{HELP}"),
@@ -84,17 +93,20 @@ fn run() -> Result<()> {
             ],
             &[],
         )?)?,
-        "feedback" => feedback(&Args::parse(rest, &["--wait"], &[])?)?,
+        "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
         "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
         "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
         "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
         "comment" => comment(&Args::parse(
             rest,
-            &["--file", "--line", "--old-line"],
+            &["--round", "--file", "--line", "--old-line"],
             &[],
         )?)?,
-        "request-changes" => decide(&Args::parse(rest, &[], &[])?, Verdict::ChangesRequested)?,
-        "approve" => decide(&Args::parse(rest, &[], &[])?, Verdict::Approved)?,
+        "request-changes" => decide(
+            &Args::parse(rest, &["--round"], &[])?,
+            Verdict::ChangesRequested,
+        )?,
+        "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
         "close" => close(&Args::parse(rest, &[], &[])?)?,
         "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
         other => {
@@ -104,7 +116,7 @@ fn run() -> Result<()> {
             .into());
         }
     }
-    Ok(())
+    Ok(0)
 }
 
 /// Options and positional arguments for one subcommand.
@@ -261,7 +273,10 @@ fn submit(args: &Args) -> Result<()> {
             "Submitted round {round} of review #{id} · {} files.",
             captured.files.len()
         );
-        println!("Wait for feedback: review-desk feedback {id} --wait 600");
+        println!(
+            "Wait for feedback: review-desk feedback {id} --wait {}",
+            feedback::SUGGESTED_WAIT
+        );
         return Ok(());
     }
     let title = args
@@ -293,7 +308,10 @@ fn submit(args: &Args) -> Result<()> {
         "Submitted review #{id} · round 1 · {} files.",
         captured.files.len()
     );
-    println!("Wait for feedback: review-desk feedback {id} --wait 600");
+    println!(
+        "Wait for feedback: review-desk feedback {id} --wait {}",
+        feedback::SUGGESTED_WAIT
+    );
     Ok(())
 }
 
@@ -309,8 +327,8 @@ fn capture(root: &Path, base: &str) -> Result<snapshot::Snapshot> {
     Ok(captured)
 }
 
-fn feedback(args: &Args) -> Result<()> {
-    let id = args.id_only("feedback ID [--wait SECONDS]")?;
+fn feedback(args: &Args) -> Result<u8> {
+    let id = args.id_only("feedback ID [--wait SECONDS] [--json]")?;
     let wait = number("--wait", args.one("--wait")?)?;
     let deadline = wait.map(|seconds| Instant::now() + Duration::from_secs(seconds.max(0) as u64));
     let store = Store::open_default()?;
@@ -320,8 +338,12 @@ fn feedback(args: &Args) -> Result<()> {
             && deadline.is_some_and(|deadline| Instant::now() < deadline);
         if !waiting {
             let round = store.round(id, None)?;
-            print!("{}", feedback::render(&review, &round));
-            return Ok(());
+            if args.has("--json") {
+                println!("{}", feedback::json(&review, &round));
+            } else {
+                print!("{}", feedback::render(&review, &round));
+            }
+            return Ok(feedback::exit_code(review.status));
         }
         thread::sleep(Duration::from_secs(2));
     }
@@ -514,8 +536,26 @@ fn show_interdiff(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// The round a reviewer command applies to. With a single round there is
+/// nothing to confuse. Once the agent has resubmitted, the reviewer must say
+/// which round they read, and the store rejects it if a newer one has arrived.
+fn round_to_write(store: &Store, id: i64, given: Option<i64>) -> Result<i64> {
+    if let Some(round) = given {
+        return Ok(round);
+    }
+    let review = store.review(id)?;
+    match review.rounds.len() {
+        1 => Ok(1),
+        count => Err(format!(
+            "Review #{id} has {count} rounds. Say which one you read, e.g. --round {}.",
+            review.latest()?.number
+        )
+        .into()),
+    }
+}
+
 fn comment(args: &Args) -> Result<()> {
-    let usage = "comment ID [--file PATH [--line N | --old-line N]] TEXT";
+    let usage = "comment ID [--round N] [--file PATH [--line N | --old-line N]] TEXT";
     let (id, body) = args.id_and_text(usage)?;
     let line = match (
         number("--line", args.one("--line")?)?,
@@ -528,8 +568,10 @@ fn comment(args: &Args) -> Result<()> {
     };
     let path = args.one("--file")?;
     let mut store = Store::open_default()?;
+    let round = round_to_write(&store, id, number("--round", args.one("--round")?)?)?;
     store.add_comment(
         id,
+        round,
         &NewComment {
             path,
             line,
@@ -541,18 +583,19 @@ fn comment(args: &Args) -> Result<()> {
         (Some(path), None) => path.to_owned(),
         (Some(path), Some((line, _))) => format!("{path}:{line}"),
     };
-    println!("Comment added to review #{id} on {place}.");
+    println!("Comment added to round {round} of review #{id} on {place}.");
     Ok(())
 }
 
 fn decide(args: &Args, verdict: Verdict) -> Result<()> {
     let usage = match verdict {
-        Verdict::ChangesRequested => "request-changes ID [NOTE]",
-        Verdict::Approved => "approve ID [NOTE]",
+        Verdict::ChangesRequested => "request-changes ID [--round N] [NOTE]",
+        Verdict::Approved => "approve ID [--round N] [NOTE]",
     };
     let (id, note) = args.id_and_text(usage)?;
     let mut store = Store::open_default()?;
-    let round = store.set_verdict(id, verdict, Some(&note))?;
+    let round = round_to_write(&store, id, number("--round", args.one("--round")?)?)?;
+    store.set_verdict(id, round, verdict, Some(&note))?;
     let review: Review = store.review(id)?;
     let comments = store.round(id, Some(round))?.comments.len();
     match verdict {

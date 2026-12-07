@@ -3,7 +3,7 @@ use crate::Result;
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -101,6 +101,54 @@ pub(crate) fn run(root: &Path, args: &[&OsStr], optional: bool) -> Result<Option
     } else {
         Err(format!("Git failed ({status}) while running {:?}", args[0]).into())
     }
+}
+
+/// Run Git with `input` on standard input, keeping at most `cap` bytes of
+/// output. The input is written from another thread, so a large reply cannot
+/// fill the output pipe while Git is still waiting for more input.
+pub(crate) fn run_with_input(
+    root: &Path,
+    args: &[&str],
+    input: Vec<u8>,
+    cap: u64,
+) -> Result<Vec<u8>> {
+    let mut child = command(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or("Git did not provide an input stream")?;
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or("Git did not provide an output stream")?
+        .take(cap + 1)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > cap {
+        if let Err(error) = child.kill() {
+            eprintln!("Could not stop Git after a capture error: {error}");
+        }
+        let _ = child.wait();
+        let _ = writer.join();
+        read?;
+        return Err(format!(
+            "A Git result exceeds {} MiB. Review a smaller change set.",
+            cap / 1024 / 1024
+        )
+        .into());
+    }
+    let status = child.wait()?;
+    writer.join().map_err(|_| "Could not write to Git")??;
+    if !status.success() {
+        return Err(format!("Git failed ({status}) while running {:?}", args[0]).into());
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {

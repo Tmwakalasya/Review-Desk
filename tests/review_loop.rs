@@ -4,7 +4,7 @@ use common::Repository;
 use review_desk::snapshot::{self, Change};
 use review_desk::store::{NewComment, NewReview, Side, Status, Store, Verdict};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 /// Runs the real binary against a database kept inside the test repository's
@@ -46,6 +46,17 @@ impl Desk {
         assert!(!output.status.success(), "review-desk {args:?} succeeded");
         String::from_utf8(output.stderr).unwrap()
     }
+
+    /// `feedback` reports its outcome in the exit status.
+    fn feedback(&self, args: &[&str]) -> (i32, String) {
+        let mut all = vec!["feedback"];
+        all.extend_from_slice(args);
+        let output = self.run(&all);
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    }
 }
 
 #[test]
@@ -76,12 +87,15 @@ fn agent_and_reviewer_complete_a_review_loop() {
         submitted.contains("review #1 · round 1 · 2 files"),
         "{submitted}"
     );
+    assert!(submitted.contains("--wait 90"), "{submitted}");
     assert_eq!(fs::read(repo.0.join(".git/index")).unwrap(), index_before);
     assert_eq!(
         repo.git(&["status", "--porcelain=v1", "-z"]).stdout,
         status_before
     );
-    assert!(desk.ok(&["feedback", "1"]).contains("waiting for review"));
+    let (code, waiting) = desk.feedback(&["1"]);
+    assert_eq!(code, 4);
+    assert!(waiting.contains("waiting for review"), "{waiting}");
     assert!(desk.ok(&["list"]).contains("needs review"));
 
     desk.ok(&[
@@ -95,8 +109,11 @@ fn agent_and_reviewer_complete_a_review_loop() {
         "it",
         "out",
     ]);
+    // Comments stay private until the reviewer decides.
+    assert!(!desk.feedback(&["1"]).1.contains("Spell it out"));
     desk.ok(&["request-changes", "1", "Also keep the tone"]);
-    let feedback = desk.ok(&["feedback", "1"]);
+    let (code, feedback) = desk.feedback(&["1"]);
+    assert_eq!(code, 3);
     for expected in [
         "changes requested on round 1",
         "Original request: Don't lose my draft when I switch rooms",
@@ -120,10 +137,9 @@ fn agent_and_reviewer_complete_a_review_loop() {
         desk.ok(&["submit", "--review", "1", "--summary", "Spelled out"])
             .contains("round 2")
     );
-    assert!(
-        desk.ok(&["feedback", "1"])
-            .contains("waiting for review (round 2)")
-    );
+    let (code, waiting) = desk.feedback(&["1"]);
+    assert_eq!(code, 4);
+    assert!(waiting.contains("waiting for review (round 2)"));
 
     let interdiff = desk.ok(&["interdiff", "1"]);
     assert!(
@@ -136,8 +152,11 @@ fn agent_and_reviewer_complete_a_review_loop() {
     );
     assert!(interdiff.contains("notes.md · removed"), "{interdiff}");
 
-    desk.ok(&["approve", "1", "Nice"]);
-    let approved = desk.ok(&["feedback", "1"]);
+    // With two rounds, the reviewer must say which one they read.
+    assert!(desk.fails(&["approve", "1"]).contains("--round 2"));
+    desk.ok(&["approve", "1", "--round", "2", "Nice"]);
+    let (code, approved) = desk.feedback(&["1"]);
+    assert_eq!(code, 0);
     assert!(
         approved.contains("approved (round 2)") && approved.contains("Nice"),
         "{approved}"
@@ -153,6 +172,108 @@ fn agent_and_reviewer_complete_a_review_loop() {
         shown.contains("M  drafts.txt") && shown.contains("+line 2"),
         "{shown}"
     );
+}
+
+#[test]
+fn reviewer_writes_never_land_on_an_unread_round() {
+    let repo = Repository::new();
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    repo.commit();
+    repo.write("a.txt", "one\n2\nthree\n");
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Edit"]);
+
+    // The reviewer is reading round 1 when the agent submits round 2.
+    repo.write("a.txt", "one\n2\n3\n");
+    desk.ok(&["submit", "--review", "1", "--summary", "More"]);
+    let stale = desk.fails(&["approve", "1", "--round", "1"]);
+    assert!(
+        stale.contains("Round 2 of review #1 arrived while you were on round 1"),
+        "{stale}"
+    );
+    assert!(
+        desk.fails(&[
+            "comment", "1", "--round", "1", "--file", "a.txt", "--line", "2", "x"
+        ])
+        .contains("arrived while you were on round 1")
+    );
+    assert!(
+        desk.fails(&["comment", "1", "x"])
+            .contains("Say which one you read")
+    );
+    assert!(
+        desk.fails(&["approve", "1", "--round", "3"])
+            .contains("has no round 3")
+    );
+    assert_eq!(desk.feedback(&["1"]).0, 4);
+}
+
+#[test]
+fn decisions_are_final() {
+    let repo = Repository::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit();
+    repo.write("a.txt", "one\n2\n");
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Edit"]);
+    let comment = desk.ok(&["comment", "1", "--file", "a.txt", "--line", "2", "Why?"]);
+    assert!(comment.contains("round 1"), "{comment}");
+    desk.ok(&["request-changes", "1"]);
+
+    // The agent already has the decision, so nothing about round 1 may change.
+    assert!(
+        desk.fails(&["approve", "1"])
+            .contains("already sent back to the agent")
+    );
+    assert!(
+        desk.fails(&["comment", "1", "Late thought"])
+            .contains("can't change now")
+    );
+    let (code, feedback) = desk.feedback(&["1"]);
+    assert_eq!(code, 3);
+    assert!(!feedback.contains("Late thought"));
+}
+
+#[test]
+fn feedback_reports_outcomes_as_exit_codes_and_json() {
+    let repo = Repository::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit();
+    repo.write("a.txt", "one\n2\n");
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Edit", "--request", "Change two"]);
+
+    let (code, waiting) = desk.feedback(&["1", "--json"]);
+    assert_eq!(code, 4);
+    let waiting: serde_json::Value = serde_json::from_str(&waiting).unwrap();
+    assert_eq!(waiting["status"], "needs_review");
+    assert_eq!(waiting["next"], "review-desk feedback 1 --wait 90");
+
+    desk.ok(&[
+        "comment",
+        "1",
+        "--file",
+        "a.txt",
+        "--line",
+        "2",
+        "Use a word",
+    ]);
+    desk.ok(&["request-changes", "1"]);
+    let (code, sent_back) = desk.feedback(&["1", "--json"]);
+    assert_eq!(code, 3);
+    let sent_back: serde_json::Value = serde_json::from_str(&sent_back).unwrap();
+    assert_eq!(sent_back["status"], "changes_requested");
+    assert_eq!(sent_back["request"], "Change two");
+    let comment = &sent_back["comments"][0];
+    assert_eq!(comment["path"], "a.txt");
+    assert_eq!(comment["line"], 2);
+    assert_eq!(comment["body"], "Use a word");
+    assert_eq!(comment["context"][1]["text"], "2");
+
+    desk.ok(&["close", "1"]);
+    let (code, closed) = desk.feedback(&["1"]);
+    assert_eq!(code, 5);
+    assert!(closed.contains("Status: closed"));
 }
 
 #[test]
@@ -210,7 +331,6 @@ fn rejects_reviews_and_comments_that_cannot_be_acted_on() {
         "two?",
     ]);
     desk.ok(&["close", "1"]);
-    assert!(desk.ok(&["feedback", "1"]).contains("Status: closed"));
     assert!(desk.fails(&["comment", "1", "late"]).contains("closed"));
 }
 
@@ -258,11 +378,13 @@ fn snapshot_records_renames_deletions_binaries_and_new_files() {
     let repo = Repository::new();
     repo.write("old.txt", "same content\nmore\n");
     repo.write("gone.txt", "bye\n");
+    repo.write("edited.txt", "first\nsecond\n");
     repo.write("bin", [0, 1, 2]);
     repo.write("big.txt", vec![b'a'; 600 * 1024]);
     repo.commit();
     repo.git(&["mv", "old.txt", "new.txt"]);
     fs::remove_file(repo.0.join("gone.txt")).unwrap();
+    repo.write("edited.txt", "first\nchanged\n");
     repo.write("bin", [0, 1, 3]);
     repo.write("big.txt", vec![b'b'; 600 * 1024]);
     repo.write("fresh.txt", "hi\n");
@@ -275,13 +397,27 @@ fn snapshot_records_renames_deletions_binaries_and_new_files() {
     assert_eq!(renamed.previous_path.as_deref(), Some("old.txt"));
     assert_eq!(renamed.before.as_deref(), Some("same content\nmore\n"));
     assert_eq!(renamed.after, renamed.before);
+    assert_eq!(
+        renamed.notice.as_deref(),
+        Some("Renamed with no content changes.")
+    );
 
     let gone = file("gone.txt");
     assert_eq!(
         (gone.change, gone.before.as_deref(), gone.after.as_deref()),
         (Change::Deleted, Some("bye\n"), None)
     );
+    assert!(gone.patch.as_deref().unwrap().contains("-bye"));
+
+    // The patch is built from the stored texts, so they always agree.
+    let edited = file("edited.txt");
+    let patch = edited.patch.as_deref().unwrap();
+    assert!(patch.contains("-second\n+changed"), "{patch}");
+    assert_eq!(edited.after.as_deref(), Some("first\nchanged\n"));
+    assert_eq!(edited.line_stats(), (1, 1));
+
     assert!(file("bin").notice.as_deref().unwrap().contains("binary"));
+    assert!(file("bin").patch.is_none());
     assert!(
         file("big.txt")
             .notice
@@ -295,6 +431,23 @@ fn snapshot_records_renames_deletions_binaries_and_new_files() {
     assert_eq!(fresh.line_stats(), (1, 0));
     assert_eq!(file("empty.txt").notice.as_deref(), Some("Empty file."));
     assert!(!snap.files.iter().any(|f| f.path == "old.txt"));
+}
+
+#[test]
+fn snapshot_reads_many_files_in_one_batch() {
+    let repo = Repository::new();
+    for i in 0..120 {
+        repo.write(&format!("file{i}.txt"), format!("version one of {i}\n"));
+    }
+    repo.commit();
+    for i in 0..120 {
+        repo.write(&format!("file{i}.txt"), format!("version two of {i}\n"));
+    }
+    let snap = capture(&repo);
+    assert_eq!(snap.files.len(), 120);
+    let file = snap.files.iter().find(|f| f.path == "file77.txt").unwrap();
+    assert_eq!(file.before.as_deref(), Some("version one of 77\n"));
+    assert_eq!(file.after.as_deref(), Some("version two of 77\n"));
 }
 
 #[test]
@@ -341,6 +494,19 @@ fn snapshot_flags_unresolved_conflicts() {
 }
 
 #[test]
+fn snapshot_skips_finder_metadata() {
+    let repo = Repository::new();
+    repo.write("a.txt", "one\n");
+    repo.commit();
+    repo.write("a.txt", "two\n");
+    repo.write(".DS_Store", [0, 0, 0, 1]);
+    fs::create_dir(repo.0.join("nested")).unwrap();
+    repo.write("nested/.DS_Store", [0, 0, 0, 1]);
+    let paths: Vec<String> = capture(&repo).files.into_iter().map(|f| f.path).collect();
+    assert_eq!(paths, ["a.txt"]);
+}
+
+#[test]
 fn snapshot_works_before_the_first_commit() {
     let repo = Repository::new();
     repo.write("first.txt", "hello\n");
@@ -373,11 +539,12 @@ fn store_persists_state_and_tracks_viewed_files() {
         )
         .unwrap();
     let mut store = Store::open(&db).unwrap();
-    store.set_viewed(id, "a.txt", true).unwrap();
-    assert!(store.set_viewed(id, "missing.txt", true).is_err());
+    store.set_viewed(id, 1, "a.txt", true).unwrap();
+    assert!(store.set_viewed(id, 1, "missing.txt", true).is_err());
     store
         .add_comment(
             id,
+            1,
             &NewComment {
                 path: Some("a.txt"),
                 line: Some((1, Side::Old)),
@@ -386,8 +553,9 @@ fn store_persists_state_and_tracks_viewed_files() {
         )
         .unwrap();
     store
-        .set_verdict(id, Verdict::ChangesRequested, None)
+        .set_verdict(id, 1, Verdict::ChangesRequested, None)
         .unwrap();
+    assert!(store.set_verdict(id, 1, Verdict::Approved, None).is_err());
 
     let reopened = Store::open(&db).unwrap();
     let review = reopened.review(id).unwrap();
@@ -397,7 +565,6 @@ fn store_persists_state_and_tracks_viewed_files() {
     assert_eq!(round.info.summary, None);
     assert!(round.files[0].viewed);
     assert_eq!(round.comments[0].side, Some(Side::Old));
-    assert!(Path::new(&db).exists());
 }
 
 #[test]
@@ -417,20 +584,28 @@ fn bridge_answers_the_app_in_json() {
     let round = call(r#"{"op":"round","id":1}"#);
     assert_eq!(round["ok"]["files"][0]["path"], "a.txt");
     assert_eq!(round["ok"]["files"][0]["after"], "one\n2\n");
-    let added =
-        call(r#"{"op":"comment","id":1,"path":"a.txt","line":2,"side":"new","body":"why?"}"#);
+    // Writes must say which round they are about.
+    assert!(
+        call(r#"{"op":"comment","id":1,"body":"no round"}"#)["error"]
+            .as_str()
+            .unwrap()
+            .contains("round")
+    );
+    let added = call(
+        r#"{"op":"comment","id":1,"round":1,"path":"a.txt","line":2,"side":"new","body":"why?"}"#,
+    );
     let comment = added["ok"]["id"].as_i64().unwrap();
     assert_eq!(
-        call(r#"{"op":"viewed","id":1,"path":"a.txt","viewed":true}"#)["ok"],
+        call(r#"{"op":"viewed","id":1,"round":1,"path":"a.txt","viewed":true}"#)["ok"],
         serde_json::json!({})
     );
     assert!(
         call(&format!(
-            r#"{{"op":"delete_comment","id":1,"comment":{comment}}}"#
+            r#"{{"op":"delete_comment","id":1,"round":1,"comment":{comment}}}"#
         ))["ok"]
             .is_object()
     );
-    let refused = call(r#"{"op":"verdict","id":1,"verdict":"changes_requested"}"#);
+    let refused = call(r#"{"op":"verdict","id":1,"round":1,"verdict":"changes_requested"}"#);
     assert!(
         refused["error"]
             .as_str()
@@ -438,14 +613,14 @@ fn bridge_answers_the_app_in_json() {
             .contains("Say what should change")
     );
     assert_eq!(
-        call(r#"{"op":"verdict","id":1,"verdict":"approved","note":"ok"}"#)["ok"]["round"],
+        call(r#"{"op":"verdict","id":1,"round":1,"verdict":"approved","note":"ok"}"#)["ok"]["round"],
         1
     );
     assert!(
         call(r#"{"op":"guide"}"#)["ok"]
             .as_str()
             .unwrap()
-            .contains("review-desk submit")
+            .contains("exit status")
     );
     assert!(call(r#"{"op":"nope"}"#)["error"].is_string());
     assert!(call(r#"{"op":"interdiff","id":1,"number":1}"#)["error"].is_string());

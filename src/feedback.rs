@@ -1,8 +1,45 @@
-//! The reviewer's decision, written for the agent that has to act on it.
+//! The reviewer's decision, written for the agent that has to act on it: as
+//! Markdown to read, as JSON to parse, and as an exit status to branch on.
 use crate::store::{Comment, Review, Round, Side, Status};
+use serde_json::{Value, json};
 use std::fmt::Write;
 
 const CONTEXT_LINES: usize = 2;
+
+/// How long an agent should wait per call. Agent tools often stop a command
+/// after two minutes; a short wait repeated on exit status 4 always fits.
+pub const SUGGESTED_WAIT: u64 = 90;
+
+/// Exit status of `review-desk feedback`, so an agent can branch without
+/// parsing text: 0 approved, 3 changes requested, 4 still waiting, 5 closed.
+pub fn exit_code(status: Status) -> u8 {
+    match status {
+        Status::Approved => 0,
+        Status::ChangesRequested => 3,
+        Status::NeedsReview => 4,
+        Status::Closed => 5,
+    }
+}
+
+fn wait_command(review: &Review) -> String {
+    format!("review-desk feedback {} --wait {SUGGESTED_WAIT}", review.id)
+}
+
+fn submit_command(review: &Review) -> String {
+    format!(
+        "review-desk submit --review {} --summary \"What you changed in response\"",
+        review.id
+    )
+}
+
+/// Comments the agent may see: none until the reviewer has decided, so a
+/// half-finished review never leaks out early.
+fn visible<'a>(review: &Review, round: &'a Round) -> Vec<&'a Comment> {
+    match review.status {
+        Status::ChangesRequested | Status::Approved => ordered(round),
+        Status::NeedsReview | Status::Closed => Vec::new(),
+    }
+}
 
 /// Markdown an agent can follow without any other context.
 pub fn render(review: &Review, round: &Round) -> String {
@@ -23,8 +60,8 @@ pub fn render(review: &Review, round: &Round) -> String {
         Status::NeedsReview => {
             let _ = writeln!(
                 out,
-                "Status: waiting for review (round {number}). No feedback yet.\n\nTo wait for a decision:\n\n    review-desk feedback {} --wait 600",
-                review.id
+                "Status: waiting for review (round {number}). No feedback yet.\n\nCheck again with the same command; exit status 4 means still waiting:\n\n    {}",
+                wait_command(review)
             );
         }
         Status::Approved => {
@@ -34,11 +71,12 @@ pub fn render(review: &Review, round: &Round) -> String {
             );
             if !round.comments.is_empty() {
                 out.push_str("\nNotes from the reviewer:\n");
-                write_comments(&mut out, round);
+                write_comments(&mut out, round, &visible(review, round));
             }
         }
         Status::ChangesRequested => {
-            let count = round.comments.len();
+            let comments = visible(review, round);
+            let count = comments.len();
             let _ = writeln!(
                 out,
                 "Status: changes requested on round {number}. Address {} below, then submit round {}.",
@@ -49,15 +87,51 @@ pub fn render(review: &Review, round: &Round) -> String {
                 },
                 number + 1
             );
-            write_comments(&mut out, round);
+            write_comments(&mut out, round, &comments);
             let _ = writeln!(
                 out,
-                "\nWhen every item is addressed, submit from the repository:\n\n    review-desk submit --review {} --summary \"What you changed in response\"",
-                review.id
+                "\nWhen every item is addressed, submit from the repository:\n\n    {}",
+                submit_command(review)
             );
         }
     }
     out
+}
+
+/// The same decision as structured data.
+pub fn json(review: &Review, round: &Round) -> Value {
+    let comments: Vec<Value> = visible(review, round)
+        .into_iter()
+        .map(|comment| {
+            let context = context(round, comment).map(|lines| {
+                lines
+                    .into_iter()
+                    .map(|(line, text)| json!({ "line": line, "text": text }))
+                    .collect::<Vec<_>>()
+            });
+            json!({
+                "path": comment.path,
+                "line": comment.line,
+                "side": comment.side,
+                "body": comment.body,
+                "context": context,
+            })
+        })
+        .collect();
+    let next = match review.status {
+        Status::ChangesRequested => Some(submit_command(review)),
+        Status::NeedsReview => Some(wait_command(review)),
+        Status::Approved | Status::Closed => None,
+    };
+    json!({
+        "review": review.id,
+        "title": review.title,
+        "status": review.status,
+        "round": round.info.number,
+        "request": review.request,
+        "comments": comments,
+        "next": next,
+    })
 }
 
 fn one_line(text: &str) -> String {
@@ -78,8 +152,8 @@ fn ordered(round: &Round) -> Vec<&Comment> {
     comments
 }
 
-fn write_comments(out: &mut String, round: &Round) {
-    for (index, comment) in ordered(round).into_iter().enumerate() {
+fn write_comments(out: &mut String, round: &Round, comments: &[&Comment]) {
+    for (index, comment) in comments.iter().enumerate() {
         let heading = match (&comment.path, comment.line, comment.side) {
             (None, _, _) => "General".to_owned(),
             (Some(path), None, _) => format!("{path} (whole file)"),
@@ -97,8 +171,8 @@ fn write_comments(out: &mut String, round: &Round) {
     }
 }
 
-/// The commented line with a little context, as captured in this round.
-fn excerpt(round: &Round, comment: &Comment) -> Option<String> {
+/// The commented line and its neighbours, as captured in this round.
+fn context<'a>(round: &'a Round, comment: &Comment) -> Option<Vec<(usize, &'a str)>> {
     let (path, line) = (comment.path.as_ref()?, comment.line? as usize);
     let file = round.files.iter().find(|f| &f.file.path == path)?;
     let text = match comment.side {
@@ -108,11 +182,20 @@ fn excerpt(round: &Round, comment: &Comment) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let start = line.saturating_sub(CONTEXT_LINES + 1);
     let end = (line + CONTEXT_LINES).min(lines.len());
-    let width = end.to_string().len();
-    let body: String = (start..end)
-        .map(|i| {
-            let marker = if i + 1 == line { '>' } else { ' ' };
-            format!("{marker} {:>width$} | {}\n", i + 1, lines[i])
+    Some((start..end).map(|i| (i + 1, lines[i])).collect())
+}
+
+fn excerpt(round: &Round, comment: &Comment) -> Option<String> {
+    let line = comment.line? as usize;
+    let lines = context(round, comment)?;
+    let width = lines
+        .last()
+        .map_or(1, |(number, _)| number.to_string().len());
+    let body: String = lines
+        .iter()
+        .map(|(number, text)| {
+            let marker = if *number == line { '>' } else { ' ' };
+            format!("{marker} {number:>width$} | {text}\n")
         })
         .collect();
     let longest = body.split(|c| c != '~').map(str::len).max().unwrap_or(0);

@@ -434,8 +434,9 @@ impl Store {
         })
     }
 
-    /// Comment on the latest round. Returns the comment ID.
-    pub fn add_comment(&mut self, review_id: i64, comment: &NewComment) -> Result<i64> {
+    /// Comment on round `round`, which must still be the latest and undecided.
+    /// Returns the comment ID.
+    pub fn add_comment(&mut self, review_id: i64, round: i64, comment: &NewComment) -> Result<i64> {
         let body = comment.body.trim();
         if body.is_empty() {
             return Err("A comment needs some text.".into());
@@ -448,10 +449,8 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let review = load_review(&tx, review_id)?;
-        if review.status == Status::Closed {
-            return Err(format!("Review #{review_id} is closed.").into());
-        }
-        let round = review.latest()?;
+        let round = round_on_screen(&review, round)?;
+        undecided(review_id, round)?;
         if let Some(path) = comment.path {
             let files = load_files(&tx, round.id)?;
             let file = files
@@ -500,23 +499,22 @@ impl Store {
         Ok(id)
     }
 
-    /// Record the reviewer's decision on the latest round, with an optional
-    /// note to the agent. Returns the round number.
+    /// Decide round `round`, which must still be the latest. A decision is
+    /// final: the agent acts on it as soon as it appears.
     pub fn set_verdict(
         &mut self,
         review_id: i64,
+        round: i64,
         verdict: Verdict,
         note: Option<&str>,
-    ) -> Result<i64> {
+    ) -> Result<()> {
         let now = now()?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let review = load_review(&tx, review_id)?;
-        if review.status == Status::Closed {
-            return Err(format!("Review #{review_id} is closed.").into());
-        }
-        let round = review.latest()?;
+        let round = round_on_screen(&review, round)?;
+        undecided(review_id, round)?;
         let note = note.map(str::trim).filter(|note| !note.is_empty());
         if let Some(note) = note {
             tx.execute(
@@ -529,47 +527,68 @@ impl Store {
                 "Say what should change: add a comment or a note before requesting changes.".into(),
             );
         }
-        tx.execute(
-            "UPDATE rounds SET verdict = ?1, verdict_at = ?2 WHERE id = ?3",
+        // Compare-and-set: only an undecided round can take a decision.
+        let changed = tx.execute(
+            "UPDATE rounds SET verdict = ?1, verdict_at = ?2 WHERE id = ?3 AND verdict IS NULL",
             params![verdict.as_str(), now, round.id],
         )?;
+        if changed != 1 {
+            return Err(format!(
+                "Round {} of review #{review_id} already has a decision.",
+                round.number
+            )
+            .into());
+        }
         touch(&tx, review_id, now)?;
         tx.commit()?;
-        Ok(round.number)
-    }
-
-    /// Mark a file in the latest round as viewed (or not) by the reviewer.
-    pub fn set_viewed(&mut self, review_id: i64, path: &str, viewed: bool) -> Result<()> {
-        let round = self.review(review_id)?.latest()?.id;
-        let changed = self.conn.execute(
-            "UPDATE round_files SET viewed = ?1 WHERE round_id = ?2 AND path = ?3",
-            params![viewed, round, path],
-        )?;
-        if changed == 0 {
-            return Err(
-                format!("{path} is not part of the latest round of review #{review_id}.").into(),
-            );
-        }
         Ok(())
     }
 
-    /// Remove a comment from the latest round, e.g. one written by mistake.
-    pub fn delete_comment(&mut self, review_id: i64, comment_id: i64) -> Result<()> {
+    /// Mark a file in round `round` (still the latest) as viewed or not.
+    pub fn set_viewed(
+        &mut self,
+        review_id: i64,
+        round: i64,
+        path: &str,
+        viewed: bool,
+    ) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        let round = round_on_screen(&review, round)?;
+        let changed = tx.execute(
+            "UPDATE round_files SET viewed = ?1 WHERE round_id = ?2 AND path = ?3",
+            params![viewed, round.id, path],
+        )?;
+        if changed == 0 {
+            return Err(format!(
+                "{path} is not part of round {} of review #{review_id}.",
+                round.number
+            )
+            .into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove a comment written by mistake, before the round is decided.
+    pub fn delete_comment(&mut self, review_id: i64, round: i64, comment_id: i64) -> Result<()> {
         let now = now()?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let review = load_review(&tx, review_id)?;
-        if review.status == Status::Closed {
-            return Err(format!("Review #{review_id} is closed.").into());
-        }
+        let round = round_on_screen(&review, round)?;
+        undecided(review_id, round)?;
         let removed = tx.execute(
             "DELETE FROM comments WHERE id = ?1 AND round_id = ?2",
-            params![comment_id, review.latest()?.id],
+            params![comment_id, round.id],
         )?;
         if removed == 0 {
             return Err(format!(
-                "Comment {comment_id} is not on the latest round of review #{review_id}."
+                "Comment {comment_id} is not on round {} of review #{review_id}.",
+                round.number
             )
             .into());
         }
@@ -589,6 +608,45 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// The latest round, provided it is the round the reviewer was looking at.
+///
+/// An agent can submit a new round at any moment. Every reviewer write names
+/// the round it is about, like an HTTP If-Match header, so a comment or a
+/// decision meant for the round on screen can never land on one nobody read.
+fn round_on_screen(review: &Review, expected: i64) -> Result<&RoundInfo> {
+    if review.status == Status::Closed {
+        return Err(format!("Review #{} is closed.", review.id).into());
+    }
+    let latest = review.latest()?;
+    if expected > latest.number || expected < 1 {
+        return Err(format!("Review #{} has no round {expected}.", review.id).into());
+    }
+    if latest.number != expected {
+        return Err(format!(
+            "Round {} of review #{} arrived while you were on round {expected}. Read round {} first.",
+            latest.number, review.id, latest.number
+        )
+        .into());
+    }
+    Ok(latest)
+}
+
+/// A decided round is final: the agent acts on the decision as soon as it sees it.
+fn undecided(review_id: i64, round: &RoundInfo) -> Result<()> {
+    let Some(verdict) = round.verdict else {
+        return Ok(());
+    };
+    let decision = match verdict {
+        Verdict::Approved => "approved",
+        Verdict::ChangesRequested => "sent back to the agent",
+    };
+    Err(format!(
+        "Round {} of review #{review_id} was already {decision}, so it can't change now.",
+        round.number
+    )
+    .into())
 }
 
 fn touch(conn: &Connection, review_id: i64, now: i64) -> Result<()> {

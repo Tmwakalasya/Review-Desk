@@ -27,8 +27,10 @@ enum Request {
         id: i64,
         number: i64,
     },
+    // Every write names the round on screen; the store rejects stale rounds.
     Comment {
         id: i64,
+        round: i64,
         path: Option<String>,
         line: Option<i64>,
         side: Option<Side>,
@@ -36,15 +38,18 @@ enum Request {
     },
     DeleteComment {
         id: i64,
+        round: i64,
         comment: i64,
     },
     Verdict {
         id: i64,
+        round: i64,
         verdict: Verdict,
         note: Option<String>,
     },
     Viewed {
         id: i64,
+        round: i64,
         path: String,
         viewed: bool,
     },
@@ -91,6 +96,7 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
         }
         Request::Comment {
             id,
+            round,
             path,
             line,
             side,
@@ -99,6 +105,7 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             let line = line.map(|line| (line, side.unwrap_or(Side::New)));
             let comment = store.add_comment(
                 id,
+                round,
                 &NewComment {
                     path: path.as_deref(),
                     line,
@@ -107,15 +114,26 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             )?;
             json!({ "id": comment })
         }
-        Request::DeleteComment { id, comment } => {
-            store.delete_comment(id, comment)?;
+        Request::DeleteComment { id, round, comment } => {
+            store.delete_comment(id, round, comment)?;
             json!({})
         }
-        Request::Verdict { id, verdict, note } => {
-            json!({ "round": store.set_verdict(id, verdict, note.as_deref())? })
+        Request::Verdict {
+            id,
+            round,
+            verdict,
+            note,
+        } => {
+            store.set_verdict(id, round, verdict, note.as_deref())?;
+            json!({ "round": round })
         }
-        Request::Viewed { id, path, viewed } => {
-            store.set_viewed(id, &path, viewed)?;
+        Request::Viewed {
+            id,
+            round,
+            path,
+            viewed,
+        } => {
+            store.set_viewed(id, round, &path, viewed)?;
             json!({})
         }
         Request::Close { id } => {

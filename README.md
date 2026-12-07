@@ -1,7 +1,8 @@
 # Review Desk
 
 Review the work coding agents hand you, and send feedback back to them.
-**Website:** https://tmwakalasya.github.io/Review-Desk/
+**Website:** https://tmwakalasya.github.io/Review-Desk/ · Built by
+[Tuntufye Mwakalasya](https://github.com/Tmwakalasya)
 
 An agent finishes a task and submits it for review. You read the diff, comment
 on lines, and approve or request changes. The agent reads your feedback as
@@ -13,9 +14,28 @@ app for reviewing, and the `review-desk` command that agents use.
 
 ![Round 2 of a review: only what changed since round 1, with the earlier comment beside the fix](docs/review-round-2.png)
 
+## Why not just have the agent open a pull request?
+
+- **Nothing is pushed.** Review Desk reads your local working copy. The agent
+  never needs push access, and half-finished work never reaches your team's
+  review queue.
+- **The agent waits for you.** It blocks on `review-desk feedback` until you
+  decide, then gets every comment with the code it's about.
+- **Round 2 is just the fix.** Rounds are compared with each other, with no
+  force-push noise, and your earlier comments sit next to the lines they were
+  about.
+
+When you're happy, commit and open the pull request as usual. Review Desk is the
+loop between you and the agent; the pull request is for your team.
+
 ## Install
 
-Requires macOS 15+, Rust, Cargo, Git, and the Xcode command-line tools.
+**Download:** the [latest release](https://github.com/Tmwakalasya/Review-Desk/releases/latest)
+has the app and the `review-desk` command for Apple silicon Macs (macOS 15+). It
+isn't signed yet, so right-click the app and choose Open the first time.
+
+**Build from source:** requires macOS 15+, Rust, Cargo, Git, and the Xcode
+command-line tools.
 
 ```sh
 cargo install --path .        # puts review-desk on your PATH for agents
@@ -57,7 +77,7 @@ review-desk submit --title "Keep drafts" \
     --request "Don't lose my draft when I switch rooms" \
     --summary "Saved drafts per room; added a test" \
     --look-for "The draft comes back after switching"
-review-desk feedback 1 --wait 600          # blocks until you decide
+review-desk feedback 1 --wait 90           # exit 4 = still waiting: run again
 
 # You:
 review-desk list
@@ -70,11 +90,37 @@ review-desk submit --review 1 --summary "Cleared on send; added the test"
 
 # You:
 review-desk interdiff 1                    # only what changed since round 1
-review-desk approve 1
+review-desk approve 1 --round 2            # say which round you read
 ```
 
 To have an agent use it, add the output of `review-desk guide` to its
 instructions (for example a project's `CLAUDE.md` or `AGENTS.md`).
+
+### The agent contract
+
+`review-desk feedback` reports the outcome in its exit status, so an agent can
+branch without parsing text: **0** approved, **3** changes requested, **4** still
+waiting, **5** closed (1 is an error). `--json` prints the same decision as
+structured data, including each comment's file, line and surrounding code.
+Comments stay private until the reviewer decides.
+
+Keep waits short and repeat them. Agent tools often stop a command after two
+minutes, so the guide uses `--wait 90` and tells the agent to run it again on
+exit 4.
+
+### Why reviews can't race
+
+An agent can submit a new round at any moment, including while you are reading
+the previous one. So every reviewer write names the round it is about, like an
+HTTP `If-Match` header, and the store refuses it if a newer round has arrived.
+The app sends the round on screen with every comment, decision and "viewed"
+mark. On the command line, `--round` is required once a review has more than one
+round. (With one round there is nothing to confuse.)
+
+A decision is final: the agent acts on it as soon as it appears. The verdict is
+written with a compare-and-set (`... WHERE verdict IS NULL`), and comments and
+deletions are refused on decided rounds. These rules live in the store; the
+app's disabled buttons are only a convenience.
 
 ## What a round captures
 
@@ -86,6 +132,10 @@ agent committed its work. Later rounds reuse the first round's base.
 For every file a round stores the patch and the full text before and after (up
 to 512 KiB per side). That is what makes line comments, code excerpts in the
 feedback, and round-to-round comparisons possible after the files have moved on.
+The patch is built from those same two texts, so they can never disagree.
+Base versions are read through one `git cat-file --batch` (plus one
+`--batch-check` for sizes) and each working file is read once, so a capture
+starts the same handful of Git processes however many files changed.
 
 The repository is only read. Review Desk never commits, stages, resets, or runs
 project code, and it disables Git's external diff, textconv, and fsmonitor
@@ -137,6 +187,10 @@ To check the UI without clicking, the app can render a state to a PNG:
 working copy, still available as `review-desk report <repository>`.
 
 ## Current limits
+
+- Files are compared byte for byte, without Git's clean and smudge filters, so
+  files stored through Git LFS or with line-ending conversion show raw
+  differences.
 
 - The app is built locally and not notarized; it is not yet distributed.
 - Diffs are unified only; no side-by-side view or expandable context yet, though

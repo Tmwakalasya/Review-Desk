@@ -38,7 +38,7 @@ struct NoReviewsView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Eyebrow(text: "An agent submits with")
-                Text("review-desk submit --title \"Keep drafts\" \\\n  --request \"Don't lose my draft\" \\\n  --summary \"What changed\"\nreview-desk feedback 1 --wait 600")
+                Text("review-desk submit --title \"Keep drafts\" \\\n  --request \"Don't lose my draft\" \\\n  --summary \"What changed\"\nreview-desk feedback 1 --wait 90")
                     .font(Theme.code)
                     .foregroundStyle(Theme.ink)
                     .textSelection(.enabled)
