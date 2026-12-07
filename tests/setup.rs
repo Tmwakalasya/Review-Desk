@@ -214,7 +214,7 @@ fn app_generated_command_submits_to_the_same_inbox_even_without_agent_environmen
         .output()
         .unwrap();
     #[cfg(windows)]
-    let output = Command::new("pwsh")
+    let output = Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-Command",
