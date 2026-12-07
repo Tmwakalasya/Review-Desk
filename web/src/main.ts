@@ -12,7 +12,11 @@ interface Round { info: RoundInfo; files: RoundFile[]; comments: Comment[]; }
 interface InterdiffFile { path: string; kind: string; patch?: string; backToBase: boolean; }
 interface Interdiff { earlier: number; baseMoved: boolean; files: InterdiffFile[]; }
 
-interface Window { __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } }; }
+declare global {
+  interface Window {
+    __TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+  }
+}
 
 const invoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
   const api = window.__TAURI__?.core;
@@ -91,7 +95,7 @@ function renderDetails(): void {
   if (!review || !round) { const empty = el("div", "empty"); empty.append(text(state.loading ? "Loading…" : "Select a review")); root.append(empty); return; }
   const header = el("header", "review-header"); const title = el("h1"); title.append(text(review.title));
   const pill = el("span", `pill ${review.status}`); pill.append(text(statusLabel(review.status)));
-  const facts = el("p", "muted"); facts.append(text(`${review.repoRoot} · ${round.branch ?? "detached HEAD"} · round ${round.info.number}`)); header.append(title, pill, facts); root.append(header);
+  const facts = el("p", "muted"); facts.append(text(`${review.repoRoot} · ${round.info.branch ?? "detached HEAD"} · round ${round.info.number}`)); header.append(title, pill, facts); root.append(header);
   if (review.request) { const heading = el("h2"); heading.append(text("Request")); const body = el("div", "request"); body.append(text(review.request)); root.append(heading, body); }
   if (review.lookFor.length) { const heading = el("h2"); heading.append(text("Look for")); const body = el("div", "look-for"); body.append(text(review.lookFor.map(item => `• ${item}`).join("\n"))); root.append(heading, body); }
   if (round.info.summary) { const heading = el("h2"); heading.append(text("Agent summary")); const body = el("div", "summary"); body.append(text(round.info.summary)); root.append(heading, body); }
