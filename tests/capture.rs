@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Repository, configure_unsafe_helpers};
+use common::{Repository, configure_unsafe_helpers, invoke_unsafe_helper};
 use review_desk::{git, report};
 use std::fs;
 use std::process::Command;
@@ -208,7 +208,16 @@ fn never_executes_repository_diff_helpers() {
     configure_unsafe_helpers(&repo);
     let review = git::capture(&repo.0).unwrap();
     assert!(review.files[0].sections[0].text.contains("+after"));
-    assert!(!repo.0.join(".git/helper-was-run").exists());
+    assert!(!repo.helper_marker().exists());
+}
+
+#[test]
+fn configured_repository_helper_positive_control_creates_marker() {
+    let repo = Repository::new();
+    configure_unsafe_helpers(&repo);
+    assert!(!repo.helper_marker().exists());
+    invoke_unsafe_helper(&repo);
+    assert!(repo.helper_marker().exists());
 }
 
 #[test]

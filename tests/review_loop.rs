@@ -460,7 +460,7 @@ fn snapshot_never_runs_repository_helpers() {
     configure_unsafe_helpers(&repo);
     let snap = capture(&repo);
     assert!(snap.files[0].patch.as_deref().unwrap().contains("+after"));
-    assert!(!repo.0.join(".git/helper-was-run").exists());
+    assert!(!repo.helper_marker().exists());
 }
 
 #[test]
