@@ -112,10 +112,15 @@ every project:
   session's ID as `REVIEW_DESK_SESSION`. `review-desk submit` records it on
   each round.
 - **Stop** runs `review-desk hook stop`. While the latest round of an open
-  review was submitted by this session, the session can't finish: it is told
-  to wait with `review-desk feedback ID --wait 90`, or to address the
-  requested changes and submit again. Once the review is approved or closed,
-  it finishes normally.
+  review was submitted by this session, the hook sends the session back when
+  it tries to finish: it is told to wait with `review-desk feedback ID --wait
+  90`, or to address the requested changes and submit again. Once the review
+  is approved or closed, it finishes normally.
+
+The hook asks the agent to keep going; it can't force it. If the agent stops
+anyway, for example because you told it to stop after submitting, Claude Code
+ends the turn after 9 consecutive Stop-hook blocks (its
+`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` setting raises that limit).
 
 Sessions that never submitted a review are never held, and a later session
 that submits the next round takes the review over. The hooks fail open: if
