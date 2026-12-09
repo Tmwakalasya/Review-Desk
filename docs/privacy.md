@@ -33,20 +33,7 @@ The export includes review metadata, every round, captured file text and
 patches, comments, and evidence. It is sensitive and is created without
 overwriting an existing file. Without `--output`, JSON is written to stdout.
 
-Deletion requires an explicit scope and `--confirm`; there is no promptless
-default scope:
-
-```sh
-review-desk delete REVIEW_ID --confirm
-review-desk delete --all --confirm
-```
-
-Deletion is transactional, uses SQLite foreign-key cascades for the selected
-review rows, and verifies after commit that the selected rows and dependent
-round/file/comment/evidence rows are absent. It removes stored audit data in
-that scope, so export first if it must be retained. It does not delete
-repositories, generated HTML reports, instruction files, Claude settings, or
-other user-owned files.
+Deletion of stored review data is intentionally not exposed through the agent-reachable CLI. A future human-controlled review surface must authorize it; until then, retain the database or remove it through the host operating system with the same backup/WAL caveats below.
 
 This is logical database deletion, not a forensic secure-erase guarantee.
 SQLite upgrade backups (`reviews.db.v*.backup`), WAL/journal sidecars,
