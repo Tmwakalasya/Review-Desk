@@ -13,4 +13,12 @@ final class EvidenceTests: XCTestCase {
         XCTAssertFalse(evidence.verified)
         XCTAssertTrue(evidence.stale)
     }
+
+    func testAttentionSignalIsExplicitlyAdvisory() throws {
+        let data = #"{"code":"snapshot_changed","level":"high","title":"Snapshot changed since capture","detail":"Inspect the latest round.","advisory":true}"#.data(using: .utf8)!
+        let signal = try JSONDecoder().decode(AttentionSignal.self, from: data)
+        XCTAssertEqual(signal.code, "snapshot_changed")
+        XCTAssertEqual(signal.level, .high)
+        XCTAssertTrue(signal.advisory)
+    }
 }

@@ -47,6 +47,25 @@ const MIGRATIONS: &[&str] = &[
         verified INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX evidence_by_round ON evidence(round_id);",
+    // 5: opt-in, metadata-only local metrics.
+    "CREATE TABLE metrics_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        updated_at INTEGER NOT NULL
+    );
+    INSERT INTO metrics_settings (id, enabled, updated_at) VALUES (1, 0, 0);
+    CREATE TABLE metrics_events (
+        id INTEGER PRIMARY KEY,
+        event TEXT NOT NULL CHECK (event IN (
+            'activation', 'review_started', 'round_submitted',
+            'review_approved', 'review_changes_requested', 'review_closed',
+            'command_failed'
+        )),
+        occurred_at INTEGER NOT NULL,
+        app_version TEXT NOT NULL,
+        platform TEXT NOT NULL
+    );
+    CREATE INDEX metrics_events_by_time ON metrics_events(occurred_at);",
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -294,6 +313,27 @@ pub struct Round {
     /// available. This lets the UI distinguish the reviewed snapshot from
     /// later working-tree changes.
     pub current_snapshot_digest: Option<String>,
+    /// Rule-based review cues. These are advisory and never change review state.
+    pub attention: Vec<AttentionSignal>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttentionSignal {
+    pub code: String,
+    pub level: AttentionLevel,
+    pub title: String,
+    pub detail: String,
+    /// Always true: signals help a human decide what to inspect; they are not
+    /// correctness judgments and cannot approve, reject, or trust evidence.
+    pub advisory: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionLevel {
+    Info,
+    Caution,
+    High,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -332,6 +372,40 @@ pub struct ReviewSummary {
     pub rounds: i64,
     pub files: i64,
     pub updated_at: i64,
+}
+
+/// Versioned, machine-readable export of one complete review and its rounds.
+/// The export contains captured source and comments and should be handled as
+/// sensitive data.
+#[derive(Debug, Serialize)]
+pub struct ReviewExport {
+    pub format: &'static str,
+    pub version: u32,
+    pub exported_at: i64,
+    pub review: Review,
+    pub rounds: Vec<Round>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DeleteVerification {
+    pub scope: DeleteScope,
+    pub deleted_reviews: i64,
+    pub deleted_rounds: i64,
+    pub deleted_files: i64,
+    pub deleted_comments: i64,
+    pub deleted_evidence: i64,
+    pub remaining_reviews: i64,
+    pub remaining_rounds: i64,
+    pub remaining_files: i64,
+    pub remaining_comments: i64,
+    pub remaining_evidence: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteScope {
+    Review,
+    AllReviews,
 }
 
 /// `REVIEW_DESK_DB` if set, otherwise the platform's application data folder.
@@ -464,6 +538,8 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         insert_round(&tx, id, 1, new.summary, new.session, snapshot, now)?;
+        crate::metrics::record_activation(&tx, now)?;
+        crate::metrics::record_event(&tx, crate::metrics::Event::ReviewStarted, now)?;
         tx.commit()?;
         Ok(id)
     }
@@ -524,6 +600,7 @@ impl Store {
         }
         let number = latest.number + 1;
         insert_round(&tx, review_id, number, summary, session, snapshot, now)?;
+        crate::metrics::record_event(&tx, crate::metrics::Event::RoundSubmitted, now)?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(number)
@@ -531,6 +608,80 @@ impl Store {
 
     pub fn review(&self, id: i64) -> Result<Review> {
         load_review(&self.conn, id)
+    }
+
+    /// Export all stored data belonging to one review. This is a read-only
+    /// operation and never changes approval, verdict, or audit state.
+    pub fn export_review(&self, id: i64) -> Result<ReviewExport> {
+        let review = self.review(id)?;
+        let rounds = review
+            .rounds
+            .iter()
+            .map(|round| self.round(id, Some(round.number)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ReviewExport {
+            format: "review-desk.review-export",
+            version: 1,
+            exported_at: now()?,
+            review,
+            rounds,
+        })
+    }
+
+    /// Permanently delete one review and verify that its cascaded rows are
+    /// gone after the transaction commits.
+    pub fn delete_review(&mut self, id: i64) -> Result<DeleteVerification> {
+        self.delete_scope(DeleteScope::Review, Some(id))
+    }
+
+    /// Permanently delete every review and verify the database has no review
+    /// rows or dependent captured data left.
+    pub fn delete_all_reviews(&mut self) -> Result<DeleteVerification> {
+        self.delete_scope(DeleteScope::AllReviews, None)
+    }
+
+    fn delete_scope(&mut self, scope: DeleteScope, id: Option<i64>) -> Result<DeleteVerification> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = counts(&tx, id)?;
+        if before.reviews == 0 {
+            return Err(match id {
+                Some(id) => format!("Review #{id} does not exist.").into(),
+                None => "There are no reviews to delete.".into(),
+            });
+        }
+        match id {
+            Some(id) => {
+                tx.execute("DELETE FROM reviews WHERE id = ?1", [id])?;
+            }
+            None => {
+                tx.execute("DELETE FROM reviews", [])?;
+            }
+        }
+        tx.commit()?;
+
+        let after = counts(&self.conn, id)?;
+        if after != Counts::default() {
+            return Err(format!(
+                "Delete verification failed: {} review rows and dependent rows remain.",
+                after.reviews
+            )
+            .into());
+        }
+        Ok(DeleteVerification {
+            scope,
+            deleted_reviews: before.reviews,
+            deleted_rounds: before.rounds,
+            deleted_files: before.files,
+            deleted_comments: before.comments,
+            deleted_evidence: before.evidence,
+            remaining_reviews: after.reviews,
+            remaining_rounds: after.rounds,
+            remaining_files: after.files,
+            remaining_comments: after.comments,
+            remaining_evidence: after.evidence,
+        })
     }
 
     /// Open reviews whose latest round `session` submitted: the work that
@@ -642,12 +793,20 @@ impl Store {
         let current_snapshot_digest = current_snapshot_digest(&review.repo_root, &info.base)
             .ok()
             .flatten();
+        let attention = attention_signals(
+            &info,
+            &files,
+            &comments,
+            &evidence,
+            current_snapshot_digest.as_deref(),
+        );
         Ok(Round {
             info,
             files,
             comments,
             evidence,
             current_snapshot_digest,
+            attention,
         })
     }
 
@@ -800,6 +959,14 @@ impl Store {
             )
             .into());
         }
+        crate::metrics::record_event(
+            &tx,
+            match verdict {
+                Verdict::Approved => crate::metrics::Event::ReviewApproved,
+                Verdict::ChangesRequested => crate::metrics::Event::ReviewChangesRequested,
+            },
+            now,
+        )?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(())
@@ -867,8 +1034,88 @@ impl Store {
         if changed == 0 {
             return Err(format!("Review #{review_id} does not exist.").into());
         }
+        crate::metrics::record_event(&self.conn, crate::metrics::Event::ReviewClosed, now)?;
         Ok(())
     }
+
+    pub fn metrics_status(&self) -> Result<crate::metrics::Status> {
+        crate::metrics::status(&self.conn)
+    }
+
+    pub fn enable_metrics(&mut self) -> Result<()> {
+        crate::metrics::set_enabled(&self.conn, true, now()?)
+    }
+
+    pub fn disable_metrics(&mut self) -> Result<()> {
+        crate::metrics::set_enabled(&self.conn, false, now()?)
+    }
+
+    pub fn delete_metrics(&mut self) -> Result<()> {
+        crate::metrics::delete(&self.conn)
+    }
+
+    pub fn record_metric_failure(&mut self) -> Result<()> {
+        crate::metrics::record_event(&self.conn, crate::metrics::Event::CommandFailed, now()?)
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    reviews: i64,
+    rounds: i64,
+    files: i64,
+    comments: i64,
+    evidence: i64,
+}
+
+fn counts(conn: &Connection, id: Option<i64>) -> Result<Counts> {
+    let where_review = id.map_or_else(|| "".to_owned(), |_| " WHERE review_id = ?1".to_owned());
+    let review_count: i64 = match id {
+        Some(id) => conn.query_row("SELECT COUNT(*) FROM reviews WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?,
+        None => conn.query_row("SELECT COUNT(*) FROM reviews", [], |row| row.get(0))?,
+    };
+    let round_count = count_dependent(
+        conn,
+        &format!("SELECT COUNT(*) FROM rounds{where_review}"),
+        id,
+    )?;
+    let file_count = count_dependent(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM round_files WHERE round_id IN (SELECT id FROM rounds{where_review})"
+        ),
+        id,
+    )?;
+    let comment_count = count_dependent(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM comments WHERE round_id IN (SELECT id FROM rounds{where_review})"
+        ),
+        id,
+    )?;
+    let evidence_count = count_dependent(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM evidence WHERE round_id IN (SELECT id FROM rounds{where_review})"
+        ),
+        id,
+    )?;
+    Ok(Counts {
+        reviews: review_count,
+        rounds: round_count,
+        files: file_count,
+        comments: comment_count,
+        evidence: evidence_count,
+    })
+}
+
+fn count_dependent(conn: &Connection, sql: &str, id: Option<i64>) -> Result<i64> {
+    Ok(match id {
+        Some(id) => conn.query_row(sql, [id], |row| row.get(0))?,
+        None => conn.query_row(sql, [], |row| row.get(0))?,
+    })
 }
 
 fn too_new(path: &Path, found: i64, current: i64) -> String {
@@ -1365,6 +1612,118 @@ fn load_evidence(
         })
     })
     .collect()
+}
+
+fn attention_signals(
+    info: &RoundInfo,
+    files: &[RoundFile],
+    comments: &[Comment],
+    evidence: &[Evidence],
+    current_snapshot_digest: Option<&str>,
+) -> Vec<AttentionSignal> {
+    let mut signals = Vec::new();
+    let mut add = |code: &str, level: AttentionLevel, title: String, detail: String| {
+        signals.push(AttentionSignal {
+            code: code.into(),
+            level,
+            title,
+            detail,
+            advisory: true,
+        });
+    };
+
+    if let Some(captured) = info.snapshot_digest.as_deref() {
+        match current_snapshot_digest {
+            Some(current) if current != captured => add(
+                "snapshot_changed",
+                AttentionLevel::High,
+                "Snapshot changed since capture".into(),
+                "The current working tree differs from the snapshot shown in this round; inspect the latest round before deciding.".into(),
+            ),
+            None => add(
+                "snapshot_unavailable",
+                AttentionLevel::Caution,
+                "Current snapshot unavailable".into(),
+                "The repository could not be re-captured, so the current working tree cannot be compared here.".into(),
+            ),
+            _ => {}
+        }
+    }
+
+    let unviewed = files.iter().filter(|file| !file.viewed).count();
+    if unviewed > 0 {
+        add(
+            "unviewed_files",
+            AttentionLevel::Caution,
+            "Files remain unmarked as viewed".into(),
+            format!(
+                "{unviewed} of {} captured files are not marked viewed; this is a review-progress cue, not proof that they were not inspected.",
+                files.len()
+            ),
+        );
+    }
+
+    let stale = evidence.iter().filter(|item| item.stale).count();
+    if stale > 0 {
+        add(
+            "stale_evidence",
+            AttentionLevel::High,
+            "Evidence is stale".into(),
+            format!("{stale} check record(s) do not match this round's current snapshot or round."),
+        );
+    }
+
+    let unverified = evidence.iter().filter(|item| !item.verified).count();
+    if unverified > 0 {
+        add(
+            "unverified_evidence",
+            AttentionLevel::Caution,
+            "Evidence is unverified".into(),
+            format!(
+                "{unverified} check record(s) are marked unverified; reported results still need human interpretation."
+            ),
+        );
+    }
+
+    let reported_failures = evidence
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.result.trim().to_ascii_lowercase().as_str(),
+                "failed" | "failure" | "error" | "cancelled" | "canceled" | "timed_out"
+            )
+        })
+        .count();
+    if reported_failures > 0 {
+        add(
+            "reported_check_failure",
+            AttentionLevel::High,
+            "A check reported a failure".into(),
+            format!(
+                "{reported_failures} recorded check result(s) look unsuccessful; verify the check and its scope."
+            ),
+        );
+    }
+
+    if evidence.is_empty() {
+        add(
+            "no_evidence",
+            AttentionLevel::Info,
+            "No check evidence recorded".into(),
+            "No checks are attached to this round; absence of evidence is not evidence that checks failed or passed.".into(),
+        );
+    }
+
+    if info.verdict.is_none() && comments.is_empty() && !files.is_empty() {
+        add(
+            "no_reviewer_notes",
+            AttentionLevel::Info,
+            "No reviewer notes yet".into(),
+            "The round has no comments or decision; use the diff and evidence to form your own review judgment.".into(),
+        );
+    }
+
+    signals
 }
 
 fn has_table(conn: &Connection, table: &str) -> Result<bool> {

@@ -1,8 +1,14 @@
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
-use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
+use review_desk::{
+    AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, runner, snapshot,
+};
 use std::env;
+#[cfg(unix)]
+use std::fs;
+use std::fs::OpenOptions;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +39,14 @@ For reviewers
                                Accept the round you read
   close ID                     Stop a review without approving it
 
+For local metrics (off by default)
+  metrics status               Show local metrics state and event count
+  metrics enable|disable       Change opt-in collection
+  metrics delete               Delete all local metrics and disable collection
+
+Data lifecycle (reviewer-only)
+  export ID [--output FILE]    Export one review as versioned JSON
+
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
        [--command PATH] [--allow-claude] [--require-approval] [--mcp]
@@ -44,6 +58,8 @@ Other
                                Run by those Claude Code hooks (reads stdin)
   mcp --repo-root PATH [--repo-root PATH] [--db PATH] [--timeout-ms N]
                                Run the agent-only MCP stdio server
+  run --repo PATH --timeout-ms N --max-log-bytes N -- COMMAND [ARGS...]
+                               Run a command after explicit human consent
   report REPO [--output FILE]  Write a standalone HTML page of a working copy
   db                           Print the database path
 
@@ -103,67 +119,110 @@ fn run() -> Result<u8> {
         print!("{}", help());
         return Ok(0);
     }
-    match command.as_str() {
-        "-h" | "--help" | "help" => print!("{}", help()),
-        "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
-        "guide" => print!("{AGENT_GUIDE}"),
-        "init" => setup(&Args::parse(
-            rest,
-            &["--repo", "--agent", "--command"],
-            &[
-                "--preview",
-                "--json",
-                "--allow-claude",
-                "--require-approval",
-                "--mcp",
-                "--remove-mcp",
-            ],
-        )?)?,
-        "hook" => run_hook(rest)?,
-        "mcp" => run_mcp(&Args::parse(
-            rest,
-            &["--repo-root", "--db", "--timeout-ms"],
-            &[],
-        )?)?,
-        "db" => println!("{}", default_path()?.display()),
-        "submit" => submit(&Args::parse(
-            rest,
-            &[
-                "--title",
-                "--request",
-                "--look-for",
-                "--summary",
-                "--agent",
-                "--base",
-                "--repo",
-                "--review",
-            ],
-            &[],
-        )?)?,
-        "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
-        "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
-        "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
-        "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
-        "comment" => comment(&Args::parse(
-            rest,
-            &["--round", "--file", "--line", "--old-line"],
-            &[],
-        )?)?,
-        "request-changes" => decide(
-            &Args::parse(rest, &["--round"], &[])?,
-            Verdict::ChangesRequested,
-        )?,
-        "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
-        "close" => close(&Args::parse(rest, &[], &[])?)?,
-        "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
-        other => {
-            return Err(format!(
+    let result = (|| -> Result<u8> {
+        match command.as_str() {
+            "-h" | "--help" | "help" => print!("{}", help()),
+            "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
+            "guide" => print!("{AGENT_GUIDE}"),
+            "init" => setup(&Args::parse(
+                rest,
+                &["--repo", "--agent", "--command"],
+                &[
+                    "--preview",
+                    "--json",
+                    "--allow-claude",
+                    "--require-approval",
+                    "--mcp",
+                    "--remove-mcp",
+                ],
+            )?)?,
+            "hook" => run_hook(rest)?,
+            "mcp" => run_mcp(&Args::parse(
+                rest,
+                &["--repo-root", "--db", "--timeout-ms"],
+                &[],
+            )?)?,
+            "run" => run_command(rest)?,
+            "db" => println!("{}", default_path()?.display()),
+            "metrics" => metrics(&Args::parse(rest, &[], &[])?)?,
+            "submit" => submit(&Args::parse(
+                rest,
+                &[
+                    "--title",
+                    "--request",
+                    "--look-for",
+                    "--summary",
+                    "--agent",
+                    "--base",
+                    "--repo",
+                    "--review",
+                ],
+                &[],
+            )?)?,
+            "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
+            "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
+            "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
+            "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
+            "comment" => comment(&Args::parse(
+                rest,
+                &["--round", "--file", "--line", "--old-line"],
+                &[],
+            )?)?,
+            "request-changes" => decide(
+                &Args::parse(rest, &["--round"], &[])?,
+                Verdict::ChangesRequested,
+            )?,
+            "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
+            "close" => close(&Args::parse(rest, &[], &[])?)?,
+            "export" => export_review(&Args::parse(rest, &["--output", "-o"], &[])?)?,
+            "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
+            other => {
+                return Err(format!(
                 "Unknown command {other:?}. Run review-desk --help.\nTo write an HTML page of a working copy, run: review-desk report <repository>"
             )
             .into());
+            }
         }
+        Ok(0)
+    })();
+    if result.is_err() && command != "run" {
+        record_metric_failure_best_effort();
     }
-    Ok(0)
+    result
+}
+
+fn metrics(args: &Args) -> Result<()> {
+    if !args.values.is_empty() || !args.switches.is_empty() || args.positional.len() != 1 {
+        return Err("Usage: review-desk metrics status|enable|disable|delete".into());
+    }
+    let mut store = review_desk::store::Store::open_default()?;
+    match args.positional[0].as_str() {
+        "status" => println!("{}", serde_json::to_string_pretty(&store.metrics_status()?)?),
+        "enable" => {
+            store.enable_metrics()?;
+            println!("Local metrics enabled. Only metadata event counts are stored; no network upload is configured.");
+        }
+        "disable" => {
+            store.disable_metrics()?;
+            println!("Local metrics disabled. Existing metrics remain until `review-desk metrics delete`.");
+        }
+        "delete" => {
+            store.delete_metrics()?;
+            println!("Local metrics deleted and disabled.");
+        }
+        other => return Err(format!("Unknown metrics action {other:?}. Usage: review-desk metrics status|enable|disable|delete").into()),
+    }
+    Ok(())
+}
+
+fn record_metric_failure_best_effort() {
+    let Ok(path) = default_path() else { return };
+    if !path.exists() {
+        return;
+    }
+    if let Ok(mut store) = review_desk::store::Store::open(&path) {
+        let _ = store.record_metric_failure();
+    }
 }
 
 /// Options and positional arguments for one subcommand.
@@ -449,6 +508,60 @@ fn run_mcp(args: &Args) -> Result<()> {
     server.serve(stdin.lock(), stdout.lock())
 }
 
+fn run_command(raw: &[String]) -> Result<()> {
+    let (options, command) = raw
+        .iter()
+        .position(|arg| arg == "--")
+        .map(|index| (&raw[..index], &raw[index + 1..]))
+        .ok_or("Usage: review-desk run --repo PATH [--timeout-ms N] [--max-log-bytes N] -- COMMAND [ARGS...]")?;
+    let args = Args::parse(options, &["--repo", "--timeout-ms", "--max-log-bytes"], &[])?;
+    if !args.positional.is_empty() || command.is_empty() {
+        return Err("Usage: review-desk run --repo PATH [--timeout-ms N] [--max-log-bytes N] -- COMMAND [ARGS...]".into());
+    }
+    let timeout = args
+        .one("--timeout-ms")?
+        .map(|value| value.parse::<u64>().map(Duration::from_millis))
+        .transpose()
+        .map_err(|_| "--timeout-ms expects a non-negative integer")?
+        .unwrap_or(runner::DEFAULT_TIMEOUT);
+    let log_limit = args
+        .one("--max-log-bytes")?
+        .map(|value| value.parse::<usize>())
+        .transpose()
+        .map_err(|_| "--max-log-bytes expects a positive integer")?
+        .unwrap_or(runner::DEFAULT_LOG_LIMIT);
+    let config = runner::Config {
+        repository: PathBuf::from(args.one("--repo")?.ok_or("--repo is required")?),
+        command: command.to_vec(),
+        timeout,
+        log_limit,
+    };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    if !stdin.is_terminal() {
+        return Err("runner requires an interactive terminal for human consent".into());
+    }
+    let outcome = runner::run_with_consent(&config, &mut stdin.lock(), &mut output)?;
+    if !outcome.stdout.is_empty() {
+        writeln!(output, "--- stdout ---\n{}", outcome.stdout)?;
+    }
+    if !outcome.stderr.is_empty() {
+        writeln!(output, "--- stderr ---\n{}", outcome.stderr)?;
+    }
+    if outcome.timed_out {
+        return Err("runner timed out; the child was terminated".into());
+    }
+    if outcome.output_limited {
+        return Err("runner log limit exceeded; the child was terminated".into());
+    }
+    match outcome.status {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("runner command exited with status {code}").into()),
+        None => Err("runner command did not report an exit status".into()),
+    }
+}
+
 /// How the blocked agent should run review-desk: the executable this hook ran
 /// as, and the database only when setup named one with `--db`. An inherited
 /// `REVIEW_DESK_DB` already reaches the agent's shell, and repeating it would
@@ -573,6 +686,14 @@ fn show(args: &Args) -> Result<()> {
     }
     if let Some(summary) = &info.summary {
         print!("Round {} summary\n{}\n", info.number, indent(summary));
+    }
+    println!("Attention map (advisory)");
+    if round.attention.is_empty() {
+        println!("  No rule-based attention signals.");
+    } else {
+        for signal in &round.attention {
+            println!("  [{}] {} — {}", signal.code, signal.title, signal.detail);
+        }
     }
     if !round.evidence.is_empty() {
         println!("Checks ({})", round.evidence.len());
@@ -779,6 +900,36 @@ fn close(args: &Args) -> Result<()> {
     let id = args.id_only("close ID")?;
     Store::open_default()?.close(id)?;
     println!("Closed review #{id}.");
+    Ok(())
+}
+
+fn export_review(args: &Args) -> Result<()> {
+    let id = args.id_only("export ID [--output FILE]")?;
+    let export = Store::open_default()?.export_review(id)?;
+    let json = serde_json::to_string_pretty(&export)?;
+    if let Some(path) = args.one("--output")?.or(args.one("-o")?) {
+        let path = PathBuf::from(path);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|error| format!("Cannot create export {}: {error}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(json.as_bytes())?;
+        file.write_all(b"\n")?;
+        println!("Exported review #{id} as JSON to {}.", path.display());
+    } else {
+        println!("{json}");
+    }
     Ok(())
 }
 
