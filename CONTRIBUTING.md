@@ -29,6 +29,11 @@ make app        # build/Review Desk.app; local signing, no Apple account needed
 make demo       # opens a separate app on sample reviews
 ```
 
+On Windows, install Git, Rust 1.93.1 with the MSVC target, Visual Studio Build
+Tools with a Windows SDK, Node.js, and WebView2. Run the commands in
+[docs/windows.md](docs/windows.md) and the
+[Windows acceptance checklist](docs/windows-acceptance.md).
+
 Keep development data separate from your normal inbox:
 
 ```sh
@@ -52,8 +57,9 @@ their own temporary projects and databases.
 - Match documentation to what ships. If you change the agent guide in
   `src/lib.rs`, update the copy in `docs/index.html` too.
 
-CI runs Rust formatting, Clippy, and tests on Linux and macOS. The macOS job also
-runs native tests and builds the app. Pull requests use read-only permissions
+CI runs Rust formatting, Clippy, and tests on Linux, macOS, and Windows. The
+macOS job also runs native tests and builds the app; the Windows job validates
+the Tauri desktop build. Pull requests use read-only permissions
 and do not receive signing or release credentials. First-time contributions
 may need a maintainer to approve the GitHub Actions run.
 

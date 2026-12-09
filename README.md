@@ -13,8 +13,10 @@ on lines, and approve or request changes. The agent reads your feedback as
 Markdown, fixes it, and submits the next round. You then see only what changed
 since you last looked.
 
-There are two ways in, both on the same Rust core and database: a native Mac
-app for reviewing, and the `review-desk` command that agents use.
+There are three ways in, all on the same Rust core and database: native Mac and
+Windows desktop apps for reviewing, and the `review-desk` command that agents
+use. Windows build and acceptance instructions are in
+[docs/windows.md](docs/windows.md).
 
 ![Round 2 of a review: only what changed since round 1, with the earlier comment beside the fix](docs/review-round-2.png)
 
@@ -35,7 +37,8 @@ loop between you and the agent; the pull request is for your team.
 ## Install
 
 **Download:** the [latest release](https://github.com/Tmwakalasya/Review-Desk/releases/latest)
-has the app and the `review-desk` command for Apple silicon Macs (macOS 15+).
+has the signed app and `review-desk` command for Apple silicon Macs (macOS 15+).
+Windows installers are not yet published.
 The app is signed with Developer ID and notarized by Apple.
 
 1. Unzip the download, move **Review Desk.app** to **Applications**, and open it.
@@ -50,8 +53,8 @@ The app is signed with Developer ID and notarized by Apple.
 The app includes the CLI and configures its path for your agent. Manual PATH
 setup is optional; `INSTALL.txt` also covers terminal-only use.
 
-**Build from source:** requires macOS 15+, Rust, Cargo, Git, and the Xcode
-command-line tools.
+**Build from source:** macOS requires macOS 15+, Rust, Cargo, Git, and the Xcode
+command-line tools. Windows requirements are in [docs/windows.md](docs/windows.md).
 
 ```sh
 cargo fetch --locked          # downloads the pinned Rust dependencies
@@ -342,8 +345,9 @@ working copy, still available as `review-desk report <repository>`.
   differences.
 
 - The download supports Apple silicon Macs only; no Intel build yet.
-- The Windows desktop app is a read-only development preview in `src-tauri/`
-  and `web/`; this release's download and new diff controls are for macOS.
+- The macOS and Windows apps support unified and side-by-side diff views.
+- The published macOS download is signed and notarized; Windows installer
+  artifacts remain unsigned.
 - No MCP server yet; agents use the CLI.
 - Review Desk does not run your project's tests or record their results.
 - Up to 300 files per round; Git output is capped at 8 MiB per command.

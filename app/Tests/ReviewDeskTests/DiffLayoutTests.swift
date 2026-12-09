@@ -198,6 +198,10 @@ final class DiffReviewTests: XCTestCase {
         model.reload(keepPosition: true)
         XCTAssertEqual(model.selectedRound, 1) // Keep the stale draft on its original round.
         model.choose(round: 2)
+        XCTAssertEqual(model.selectedRound, 1) // Navigation cannot silently discard this draft.
+        XCTAssertEqual(model.draft?.text, "Stale draft")
+        model.draft = nil // Explicitly cancel before leaving its context.
+        model.choose(round: 2)
         model.setOnlySinceLastRound(true)
         let revision = try XCTUnwrap(model.currentFile)
         XCTAssertFalse(revision.canCommentOld)

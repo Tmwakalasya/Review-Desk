@@ -5,6 +5,12 @@ export interface DiffRow {
   text: string;
 }
 
+export interface SideBySideRow {
+  kind: "hunk" | "pair";
+  left?: DiffRow;
+  right?: DiffRow;
+}
+
 export function camelize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(camelize);
   if (value && typeof value === "object") {
@@ -49,4 +55,38 @@ export function parsePatch(patch: string): DiffRow[] {
     else if (marker === " ") rows.push({ kind: "context", oldLine: oldLine++, newLine: newLine++, text: raw.slice(1) });
   }
   return rows;
+}
+
+/** Align a unified patch into old (left) and new (right) rows. */
+export function toSideBySide(rows: DiffRow[]): SideBySideRow[] {
+  const result: SideBySideRow[] = [];
+  for (let index = 0; index < rows.length;) {
+    const row = rows[index];
+    if (row.kind === "hunk") {
+      result.push({ kind: "hunk", left: row, right: row });
+      index += 1;
+      continue;
+    }
+    if (row.kind === "context") {
+      result.push({ kind: "pair", left: row, right: row });
+      index += 1;
+      continue;
+    }
+    const removed: DiffRow[] = [];
+    const added: DiffRow[] = [];
+    while (index < rows.length && rows[index].kind === "removed") removed.push(rows[index++]);
+    while (index < rows.length && rows[index].kind === "added") added.push(rows[index++]);
+    const count = Math.max(removed.length, added.length);
+    for (let pair = 0; pair < count; pair++) {
+      const aligned: SideBySideRow = { kind: "pair" };
+      if (removed[pair]) aligned.left = removed[pair];
+      if (added[pair]) aligned.right = added[pair];
+      result.push(aligned);
+    }
+  }
+  return result;
+}
+
+export function isCommentableDiffRow(row: DiffRow | undefined): boolean {
+  return row !== undefined && row.kind !== "hunk";
 }

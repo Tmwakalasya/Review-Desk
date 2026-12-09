@@ -45,20 +45,39 @@ fn in_round(file: &RoundFile) -> State<'_> {
         .map_or(State::Unknown, State::Text)
 }
 
-/// A file a round does not touch matches the base, which the other round recorded.
-fn at_base(other: &RoundFile) -> State<'_> {
-    if other.file.change == Change::Added {
+/// Resolve by filesystem path, not rename record: a rename removes its source
+/// and creates its destination. The source's `before` is not the destination's base.
+fn at_path<'a>(round: &'a Round, other: &'a Round, path: &str) -> State<'a> {
+    if let Some(file) = round.files.iter().find(|f| f.file.path == path) {
+        return in_round(file);
+    }
+    if round
+        .files
+        .iter()
+        .any(|f| f.file.previous_path.as_deref() == Some(path))
+    {
         return State::Absent;
     }
-    other
-        .file
-        .before
-        .as_deref()
-        .map_or(State::Unknown, State::Text)
-}
-
-fn find<'a>(round: &'a Round, path: &str) -> Option<&'a RoundFile> {
-    round.files.iter().find(|file| file.file.path == path)
+    for file in &other.files {
+        if file.file.previous_path.as_deref() == Some(path) {
+            return file
+                .file
+                .before
+                .as_deref()
+                .map_or(State::Unknown, State::Text);
+        }
+        if file.file.path == path {
+            if matches!(file.file.change, Change::Added | Change::Renamed) {
+                return State::Absent;
+            }
+            return file
+                .file
+                .before
+                .as_deref()
+                .map_or(State::Unknown, State::Text);
+        }
+    }
+    State::Unknown
 }
 
 fn patch(old: &str, new: &str, path: &str, from: i64, to: i64) -> String {
@@ -75,28 +94,35 @@ fn patch(old: &str, new: &str, path: &str, from: i64, to: i64) -> String {
 /// Files whose content differs between `earlier` and `later`, in `later`'s order.
 /// Rounds are assumed to share a base; a moved base can surface as changes.
 pub fn between(earlier: &Round, later: &Round) -> Vec<FileInterdiff> {
-    let mut paths: Vec<&str> = later.files.iter().map(|f| f.file.path.as_str()).collect();
-    for file in &earlier.files {
-        if !paths.contains(&file.file.path.as_str()) {
-            paths.push(&file.file.path);
+    let mut paths: Vec<&str> = Vec::new();
+    for file in later.files.iter().chain(&earlier.files) {
+        for path in
+            std::iter::once(file.file.path.as_str()).chain(file.file.previous_path.as_deref())
+        {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
         }
     }
     let (from, to) = (earlier.info.number, later.info.number);
     let mut result = Vec::new();
     for path in paths {
-        let (old_file, new_file) = (find(earlier, path), find(later, path));
-        let old = match (old_file, new_file) {
-            (Some(file), _) => in_round(file),
-            (None, Some(file)) => at_base(file),
-            (None, None) => continue,
-        };
-        let new = match (new_file, old_file) {
-            (Some(file), _) => in_round(file),
-            (None, Some(file)) => at_base(file),
-            (None, None) => continue,
-        };
+        let new_file = later.files.iter().find(|f| f.file.path == path);
+        let old = at_path(earlier, later, path);
+        let new = at_path(later, earlier, path);
         let (kind, patch) = match (&old, &new) {
-            (State::Text(a), State::Text(b)) if a == b => continue,
+            (State::Text(a), State::Text(b)) if a == b => {
+                // Text equality does not imply mode/type equality. Older rounds
+                // have no mode notice; keep metadata-only records visible too.
+                let old_file = earlier.files.iter().find(|f| f.file.path == path);
+                if old_file.map(|f| (&f.file.change, &f.file.notice))
+                    != new_file.map(|f| (&f.file.change, &f.file.notice))
+                {
+                    (Kind::Changed, None)
+                } else {
+                    continue;
+                }
+            }
             (State::Absent, State::Absent) => continue,
             (State::Text(a), State::Text(b)) => (Kind::Changed, Some(patch(a, b, path, from, to))),
             (State::Absent, State::Text(b)) => (Kind::Created, Some(patch("", b, path, from, to))),
@@ -104,11 +130,8 @@ pub fn between(earlier: &Round, later: &Round) -> Vec<FileInterdiff> {
             (State::Absent, State::Unknown) => (Kind::Created, None),
             (State::Unknown, State::Absent) => (Kind::Removed, None),
             (State::Unknown, _) | (_, State::Unknown) => {
-                // Without both texts, an identical patch is the best evidence of no change.
-                let same = matches!((old_file, new_file), (Some(a), Some(b)) if a.file == b.file);
-                if same {
-                    continue;
-                }
+                // Missing content is not evidence of equality. In particular,
+                // binary and oversized files can change with identical notices.
                 (Kind::Unreadable, None)
             }
         };
@@ -116,7 +139,11 @@ pub fn between(earlier: &Round, later: &Round) -> Vec<FileInterdiff> {
             path: path.to_owned(),
             kind,
             patch,
-            back_to_base: new_file.is_none(),
+            back_to_base: new_file.is_none()
+                && !later
+                    .files
+                    .iter()
+                    .any(|f| f.file.previous_path.as_deref() == Some(path)),
         });
     }
     result

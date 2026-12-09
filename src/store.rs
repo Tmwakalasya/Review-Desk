@@ -330,6 +330,7 @@ impl Store {
             fs::create_dir_all(dir)
                 .map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
         }
+        prepare_private_database(path)?;
         let mut conn = Connection::open(path)
             .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
         secure_file_permissions(path)?;
@@ -718,6 +719,7 @@ fn back_up(conn: &Connection, path: &Path, version: i64) -> Result<()> {
     if backup.exists() {
         return validate_backup(&backup, version);
     }
+    prepare_private_database(&backup)?;
     let target = backup.to_str().ok_or("Database path is not UTF-8")?;
     match conn.execute("VACUUM INTO ?1", [target]) {
         Ok(_) => {
@@ -753,8 +755,44 @@ fn validate_backup(path: &Path, version: i64) -> Result<()> {
 }
 
 #[cfg(unix)]
+fn prepare_private_database(path: &Path) -> Result<()> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error.into()),
+    }
+    secure_file_permissions(path)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let sidecar = PathBuf::from(name);
+        match fs::symlink_metadata(&sidecar) {
+            Ok(_) => secure_file_permissions(&sidecar)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn prepare_private_database(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn secure_file_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(format!("Database path must be a regular file: {}", path.display()).into());
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
 }

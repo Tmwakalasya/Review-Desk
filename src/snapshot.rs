@@ -152,6 +152,7 @@ struct Entry {
     old_blob: Option<String>,
     submodule: bool,
     conflict: bool,
+    mode_change: Option<String>,
 }
 
 fn tracked_changes(root: &Path, base: &str) -> Result<Vec<u8>> {
@@ -230,6 +231,8 @@ fn parse_raw(bytes: &[u8]) -> Result<Vec<Entry>> {
             previous_path,
             change,
             old_blob: (!old_id.bytes().all(|byte| byte == b'0')).then(|| old_id.to_owned()),
+            mode_change: (old_mode != new_mode)
+                .then(|| format!("File mode: {old_mode} → {new_mode}.")),
             submodule: old_mode == "160000" || new_mode == "160000",
             conflict,
         });
@@ -410,7 +413,7 @@ fn build_patch(
 }
 
 fn read_entry(root: &Path, entry: &Entry, blobs: &HashMap<String, Content>) -> Result<FileChange> {
-    let mut notices = Vec::new();
+    let mut notices: Vec<String> = entry.mode_change.iter().cloned().collect();
     let before = match (&entry.old_blob, entry.submodule) {
         (_, true) => Version::Unreadable,
         (None, false) => Version::Absent,
@@ -508,6 +511,7 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
             old_blob: None,
             submodule: false,
             conflict: false,
+            mode_change: None,
         });
     }
     if entries.len() > MAX_FILES {
