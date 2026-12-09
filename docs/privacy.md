@@ -65,9 +65,19 @@ cleanup or data-export command.
 
 ## Network, telemetry, and diagnostics
 
-**v0.6.0 collects no telemetry.** No analytics or crash-reporting service is
-documented in the v0.6.0 release metadata or present in the inspected source
-dependencies.
+**Metrics are off by default.** If the user explicitly runs
+`review-desk metrics enable`, Review Desk stores a local-only ledger of fixed
+metadata events: activation, review-loop actions, and command failures. Each
+event contains only its allowlisted name, timestamp, app version, and broad
+platform. It never stores source, diffs, comments, filenames, repository
+names, secrets, review IDs, or other content, and this release has no network
+client or upload path.
+
+Use `review-desk metrics status` to inspect the setting and count,
+`review-desk metrics disable` to stop new events, or
+`review-desk metrics delete` to delete all local metrics and disable collection.
+Metrics are automatically pruned after 90 days. Disabling does not delete
+existing metrics; use the explicit delete command for that.
 
 The inspected v0.6.0 source contains no Review Desk network client, automatic
 upload path, or update-check implementation. The shipped binary's behavior is
