@@ -106,6 +106,33 @@ pub struct Snapshot {
     pub files: Vec<FileChange>,
 }
 
+impl Snapshot {
+    /// A stable identity for the exact snapshot shown to the reviewer.
+    /// Git's object hash is used over a versioned, canonical JSON encoding;
+    /// this does not write anything to the repository.
+    pub fn digest(&self) -> Result<String> {
+        let mut encoded = b"review-desk snapshot v1\0".to_vec();
+        encoded.extend(serde_json::to_vec(self)?);
+        let root = Path::new(&self.root);
+        match run_with_input(
+            root,
+            &["hash-object", "--stdin"],
+            encoded.clone(),
+            MAX_GIT_OUTPUT,
+        ) {
+            Ok(output) => line(output),
+            // The built-in tutorial deliberately uses a synthetic repository
+            // path. Keep its deterministic identity without invoking Git.
+            Err(_error) if !root.exists() => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                hasher.write(&encoded);
+                Ok(format!("{:016x}", hasher.finish()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// The top-level directory of the repository that contains `path`.
 pub fn repository_root(path: &Path) -> Result<PathBuf> {
     let path = path
