@@ -97,6 +97,21 @@ struct Round: Codable, Hashable {
     let comments: [Comment]
     let evidence: [Evidence]
     let currentSnapshotDigest: String?
+    let attention: [AttentionSignal]
+}
+
+enum AttentionLevel: String, Codable, Hashable {
+    case info, caution, high
+}
+
+struct AttentionSignal: Codable, Hashable, Identifiable {
+    let code: String
+    let level: AttentionLevel
+    let title: String
+    let detail: String
+    let advisory: Bool
+
+    var id: String { code }
 }
 
 struct Evidence: Codable, Hashable, Identifiable {
