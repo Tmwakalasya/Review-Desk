@@ -33,6 +33,11 @@ For reviewers
                                Accept the round you read
   close ID                     Stop a review without approving it
 
+For local metrics (off by default)
+  metrics status               Show local metrics state and event count
+  metrics enable|disable       Change opt-in collection
+  metrics delete               Delete all local metrics and disable collection
+
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
        [--command PATH] [--allow-claude] [--require-approval] [--mcp]
@@ -103,67 +108,108 @@ fn run() -> Result<u8> {
         print!("{}", help());
         return Ok(0);
     }
-    match command.as_str() {
-        "-h" | "--help" | "help" => print!("{}", help()),
-        "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
-        "guide" => print!("{AGENT_GUIDE}"),
-        "init" => setup(&Args::parse(
-            rest,
-            &["--repo", "--agent", "--command"],
-            &[
-                "--preview",
-                "--json",
-                "--allow-claude",
-                "--require-approval",
-                "--mcp",
-                "--remove-mcp",
-            ],
-        )?)?,
-        "hook" => run_hook(rest)?,
-        "mcp" => run_mcp(&Args::parse(
-            rest,
-            &["--repo-root", "--db", "--timeout-ms"],
-            &[],
-        )?)?,
-        "db" => println!("{}", default_path()?.display()),
-        "submit" => submit(&Args::parse(
-            rest,
-            &[
-                "--title",
-                "--request",
-                "--look-for",
-                "--summary",
-                "--agent",
-                "--base",
-                "--repo",
-                "--review",
-            ],
-            &[],
-        )?)?,
-        "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
-        "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
-        "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
-        "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
-        "comment" => comment(&Args::parse(
-            rest,
-            &["--round", "--file", "--line", "--old-line"],
-            &[],
-        )?)?,
-        "request-changes" => decide(
-            &Args::parse(rest, &["--round"], &[])?,
-            Verdict::ChangesRequested,
-        )?,
-        "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
-        "close" => close(&Args::parse(rest, &[], &[])?)?,
-        "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
-        other => {
-            return Err(format!(
+    let result = (|| -> Result<u8> {
+        match command.as_str() {
+            "-h" | "--help" | "help" => print!("{}", help()),
+            "-V" | "--version" => println!("review-desk {}", env!("CARGO_PKG_VERSION")),
+            "guide" => print!("{AGENT_GUIDE}"),
+            "init" => setup(&Args::parse(
+                rest,
+                &["--repo", "--agent", "--command"],
+                &[
+                    "--preview",
+                    "--json",
+                    "--allow-claude",
+                    "--require-approval",
+                    "--mcp",
+                    "--remove-mcp",
+                ],
+            )?)?,
+            "hook" => run_hook(rest)?,
+            "mcp" => run_mcp(&Args::parse(
+                rest,
+                &["--repo-root", "--db", "--timeout-ms"],
+                &[],
+            )?)?,
+            "db" => println!("{}", default_path()?.display()),
+            "metrics" => metrics(&Args::parse(rest, &[], &[])?)?,
+            "submit" => submit(&Args::parse(
+                rest,
+                &[
+                    "--title",
+                    "--request",
+                    "--look-for",
+                    "--summary",
+                    "--agent",
+                    "--base",
+                    "--repo",
+                    "--review",
+                ],
+                &[],
+            )?)?,
+            "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
+            "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
+            "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
+            "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
+            "comment" => comment(&Args::parse(
+                rest,
+                &["--round", "--file", "--line", "--old-line"],
+                &[],
+            )?)?,
+            "request-changes" => decide(
+                &Args::parse(rest, &["--round"], &[])?,
+                Verdict::ChangesRequested,
+            )?,
+            "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
+            "close" => close(&Args::parse(rest, &[], &[])?)?,
+            "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
+            other => {
+                return Err(format!(
                 "Unknown command {other:?}. Run review-desk --help.\nTo write an HTML page of a working copy, run: review-desk report <repository>"
             )
             .into());
+            }
         }
+        Ok(0)
+    })();
+    if result.is_err() {
+        record_metric_failure_best_effort();
     }
-    Ok(0)
+    result
+}
+
+fn metrics(args: &Args) -> Result<()> {
+    if !args.values.is_empty() || !args.switches.is_empty() || args.positional.len() != 1 {
+        return Err("Usage: review-desk metrics status|enable|disable|delete".into());
+    }
+    let mut store = review_desk::store::Store::open_default()?;
+    match args.positional[0].as_str() {
+        "status" => println!("{}", serde_json::to_string_pretty(&store.metrics_status()?)?),
+        "enable" => {
+            store.enable_metrics()?;
+            println!("Local metrics enabled. Only metadata event counts are stored; no network upload is configured.");
+        }
+        "disable" => {
+            store.disable_metrics()?;
+            println!("Local metrics disabled. Existing metrics remain until `review-desk metrics delete`.");
+        }
+        "delete" => {
+            store.delete_metrics()?;
+            println!("Local metrics deleted and disabled.");
+        }
+        other => return Err(format!("Unknown metrics action {other:?}. Usage: review-desk metrics status|enable|disable|delete").into()),
+    }
+    Ok(())
+}
+
+fn record_metric_failure_best_effort() {
+    let Ok(path) = default_path() else { return };
+    if !path.exists() {
+        return;
+    }
+    if let Ok(mut store) = review_desk::store::Store::open(&path) {
+        let _ = store.record_metric_failure();
+    }
 }
 
 /// Options and positional arguments for one subcommand.
