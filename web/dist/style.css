@@ -78,6 +78,10 @@ h2 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .diff-row { display: grid; grid-template-columns: 52px 52px 18px minmax(0, 1fr); min-height: 20px; padding: 0 12px 0 0; white-space: pre-wrap; word-break: break-word; }
 .diff-row .line { color: var(--tertiary); padding-right: 8px; text-align: right; user-select: none; }
 .diff-row code { padding-left: 4px; }
+.syntax-keyword { color: #c9a7ff; }
+.syntax-string { color: #a1d5af; }
+.syntax-number { color: #f0bf87; }
+.syntax-comment { color: #aea9b8; }
 .diff-row.added { background: var(--added); }
 .diff-row.removed { background: var(--removed); }
 .diff-row.added code { color: var(--green); }
@@ -87,6 +91,12 @@ h2 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .comment { background: var(--raised); border: 1px solid var(--rule); border-radius: 6px; margin: 8px 0; padding: 9px; white-space: pre-wrap; }
 .comment-label { color: var(--secondary); font-size: 11px; margin-bottom: 3px; }
 .empty, .loading { color: var(--secondary); padding: 36px; text-align: center; }
+.welcome-card { margin: 12vh auto; max-width: 560px; padding: 36px; background: var(--raised); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 18px 50px #0002; }
+.welcome-card h1 { font-size: 30px; letter-spacing: -.03em; margin: 10px 0 12px; }
+.eyebrow { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 14px; }
+.setup-path, .welcome-card select { background: var(--paper); border: 1px solid var(--rule); border-radius: 5px; color: inherit; display: block; margin: 6px 0 14px; padding: 8px; width: 100%; }
+.setup-step { border-top: 1px solid var(--rule); color: var(--secondary); font-size: 12px; padding: 10px 0; }
 .error { background: #5a2725; bottom: 16px; color: #ffd8d2; left: 50%; max-width: 680px; padding: 10px 14px; position: fixed; transform: translateX(-50%); }
 .review-actions, .comment-form { border-top: 1px solid var(--rule); display: flex; gap: 8px; margin: 12px 0; padding-top: 12px; }
 .comment-form { display: block; }

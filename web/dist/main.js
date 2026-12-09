@@ -9,7 +9,7 @@ const withText = (tag, className, value) => { const node = el(tag, className); n
 const clear = (node) => node.replaceChildren();
 const statusLabel = (status) => ({ needs_review: "Needs review", changes_requested: "Waiting on agent", approved: "Approved", closed: "Closed" }[status]);
 const savedMode = localStorage.getItem("review-desk-diff-mode");
-const state = { reviews: [], earlierComments: [], onlySince: false, diffMode: savedMode === "side-by-side" ? "side-by-side" : "unified", loading: false, draft: { body: "" } };
+const state = { reviews: [], earlierComments: [], onlySince: false, diffMode: savedMode === "side-by-side" ? "side-by-side" : "unified", loading: false, draft: { body: "" }, page: "desk", setupAgent: "codex" };
 let readGeneration = 0;
 let writing = false;
 /**
@@ -57,9 +57,91 @@ function canComment() {
 function canDecide() { return canComment() && state.review?.status === "needs_review"; }
 function showError(error) { const node = byId("error"); node.textContent = error instanceof Error ? error.message : String(error); node.hidden = false; }
 function clearError() { byId("error").hidden = true; }
+function renderWelcome() {
+    const root = byId("review-pane");
+    clear(root);
+    byId("diff-pane").replaceChildren(withText("div", "empty", "Start with a sample review or connect a project"));
+    const card = el("div", "welcome-card");
+    card.append(withText("div", "eyebrow", "Welcome to Review Desk"), withText("h1", "", "Your first review, step by step."), withText("p", "muted", "Read an agent's changes, leave feedback, and review its next attempt."));
+    const actions = el("div", "welcome-actions");
+    const tutorial = withText("button", "primary-button", "Try a sample review");
+    tutorial.onclick = () => { void startTutorial(); };
+    const setup = withText("button", "secondary-button", "Set up my project");
+    setup.onclick = () => { state.page = "setup"; renderSetup(); };
+    actions.append(tutorial, setup);
+    card.append(actions, withText("p", "muted", "The tutorial runs locally. No agent or account needed."));
+    root.append(card);
+}
+async function startTutorial() { try {
+    const result = await invoke("tutorial_start");
+    state.page = "tutorial";
+    await loadReview(result.id, false);
+}
+catch (error) {
+    showError(error);
+} }
+function renderSetup() { const root = byId("review-pane"); clear(root); const card = el("div", "welcome-card"); card.append(withText("div", "eyebrow", "Project setup"), withText("h1", "", "Connect your coding agent."), withText("p", "muted", "Preview the instruction files Review Desk would add to a project.")); const path = document.createElement("input"); path.className = "setup-path"; path.placeholder = "Absolute project path"; path.setAttribute("aria-label", "Project path"); const agent = document.createElement("select"); for (const value of ["codex", "claude", "both"]) {
+    const option = withText("option", "", value === "codex" ? "Codex" : value === "claude" ? "Claude Code" : "Both");
+    option.value = value;
+    option.selected = value === state.setupAgent;
+    agent.append(option);
+} agent.onchange = () => { state.setupAgent = agent.value; }; const preview = withText("button", "primary-button", "Preview setup changes"); preview.onclick = async () => { if (!path.value.trim())
+    return; try {
+    state.setupPlan = await invoke("setup_preview", { path: path.value.trim(), agent: state.setupAgent, command: "review-desk" });
+    renderSetup();
+}
+catch (error) {
+    showError(error);
+} }; card.append(withText("label", "muted", "Project folder"), path, agent, preview); if (state.setupPlan) {
+    card.append(withText("h2", "", "Changes"));
+    for (const step of state.setupPlan.steps)
+        card.append(withText("div", "setup-step", `${step.path}: ${step.detail}`));
+    const apply = withText("button", "primary-button", "Apply setup changes");
+    apply.onclick = async () => { try {
+        await invoke("setup_apply", { plan: state.setupPlan });
+        state.page = "desk";
+        await refresh();
+    }
+    catch (error) {
+        showError(error);
+    } };
+    card.append(apply);
+} const back = withText("button", "secondary-button", "Back to inbox"); back.onclick = () => { state.page = "desk"; renderDetails(); renderDiff(); }; card.append(back); root.append(card); byId("diff-pane").replaceChildren(withText("div", "empty", "Setup preview")); }
 function saveDraft() { const input = document.querySelector("#comment-body"); if (input)
     state.draft.body = input.value; }
 function targetLabel() { const target = state.draft; return target.path ? `${target.path}${target.line ? `:${target.line} (${target.side === "old" ? "base" : "current"})` : ""}` : "general review comment"; }
+// Keep the Windows diff readable without depending on a native syntax engine.
+// This deliberately uses a conservative lexer: unknown text remains plain and
+// every token is inserted as a text node, so highlighting can never interpret
+// source code as HTML.
+function appendHighlightedCode(parent, value, path) {
+    const code = el("code", "");
+    const ext = path.toLowerCase().split(".").at(-1) ?? "";
+    const keywords = /^(if|else|for|while|return|const|let|var|function|class|struct|enum|fn|pub|impl|use|import|from|async|await|throw|try|catch|switch|case|break|continue|new|true|false|null|nil|None|Some|match|def|in|as|export|extends)$/;
+    const token = /(\/\/.*|#.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
+    let end = 0;
+    for (const match of value.matchAll(token)) {
+        const index = match.index ?? 0;
+        if (index > end)
+            code.append(text(value.slice(end, index)));
+        const item = match[0];
+        const span = el("span", "syntax-plain");
+        span.append(text(item));
+        if (/^(\/\/|#|\/\*)/.test(item))
+            span.className = "syntax-comment";
+        else if (/^["'`]/.test(item))
+            span.className = "syntax-string";
+        else if (/^\d/.test(item))
+            span.className = "syntax-number";
+        else if (keywords.test(item) && (ext || item))
+            span.className = "syntax-keyword";
+        code.append(span);
+        end = index + item.length;
+    }
+    if (end < value.length)
+        code.append(text(value.slice(end)));
+    parent.append(code);
+}
 async function refresh() {
     if (state.loading || writing)
         return;
@@ -81,8 +163,12 @@ async function refresh() {
             renderDiff();
         }
         renderList();
-        if (state.selectedId)
+        if (state.page === "setup")
+            renderSetup();
+        else if (state.selectedId)
             await loadReview(state.selectedId, true);
+        else if (!reviews.length)
+            renderWelcome();
         else
             renderDetails();
     }
@@ -354,7 +440,8 @@ function renderPatch(root, patch, comments) { const container = el("div", "patch
     const node = withText("button", `diff-row ${row.kind}`, "");
     node.type = "button";
     node.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`;
-    node.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "), withText("code", "", row.text));
+    node.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "));
+    appendHighlightedCode(node, row.text, state.selectedFile ?? "");
     activate(node, () => { if (state.onlySince && row.kind === "removed") {
         showError("Comments on earlier-round lines must be added in the full diff.");
         return;
@@ -376,7 +463,7 @@ function renderSideBySide(root, patch, comments) { const container = el("div", "
     container.append(pair);
 } root.append(container); }
 function renderSideCell(row, comments) { const cell = el("div", `side-cell${row ? ` ${row.kind}` : " placeholder"}`); if (!row || !commentable(row))
-    return cell; const button = withText("button", "side-line", ""); button.type = "button"; button.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`; button.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "), withText("code", "", row.text)); activate(button, () => { if (state.onlySince && row.kind === "removed") {
+    return cell; const button = withText("button", "side-line", ""); button.type = "button"; button.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`; button.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ")); appendHighlightedCode(button, row.text, state.selectedFile ?? ""); activate(button, () => { if (state.onlySince && row.kind === "removed") {
     showError("Comments on earlier-round lines must be added in the full diff.");
     return;
 } targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); }); cell.append(button); for (const comment of comments.filter(item => item.line === (row.kind === "removed" ? row.oldLine : row.newLine) && item.side === (row.kind === "removed" ? "old" : "new")))
