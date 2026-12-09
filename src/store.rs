@@ -413,6 +413,20 @@ impl Store {
         session: Option<&str>,
         snapshot: &Snapshot,
     ) -> Result<i64> {
+        self.add_round_if_latest(review_id, None, summary, session, snapshot)
+    }
+
+    /// Add a round, optionally requiring that `expected_round` is still the
+    /// latest round. MCP uses this compare-and-set form so a delayed agent
+    /// write cannot silently append after another agent has resubmitted.
+    pub fn add_round_if_latest(
+        &mut self,
+        review_id: i64,
+        expected_round: Option<i64>,
+        summary: Option<&str>,
+        session: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<i64> {
         let now = now()?;
         let tx = self
             .conn
@@ -428,6 +442,16 @@ impl Store {
             Status::Closed => return Err(format!("Review #{review_id} is closed.").into()),
             Status::NeedsReview | Status::ChangesRequested => {}
         }
+        let latest = review.latest()?;
+        if let Some(expected) = expected_round
+            && latest.number != expected
+        {
+            return Err(format!(
+                "Review #{review_id} changed from round {expected} to round {}. Read the current status before resubmitting.",
+                latest.number
+            )
+            .into());
+        }
         if snapshot.root != review.repo_root {
             return Err(format!(
                 "Review #{review_id} belongs to {}, not {}.",
@@ -435,7 +459,7 @@ impl Store {
             )
             .into());
         }
-        let number = review.latest()?.number + 1;
+        let number = latest.number + 1;
         insert_round(&tx, review_id, number, summary, session, snapshot, now)?;
         touch(&tx, review_id, now)?;
         tx.commit()?;

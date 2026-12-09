@@ -141,6 +141,24 @@ The gate checks submitted reviews, so it does not force an agent to submit work
 or prevent you from interrupting it. See the
 [Claude Code hook reference](https://code.claude.com/docs/en/hooks#stop).
 
+### MCP stdio server
+
+The agent-facing MCP server exposes `review.submit`, `review.status`,
+`review.feedback`, and `review.resubmit`. It never exposes approval, verdict, or
+audit-history mutation tools. Start it with an explicit repository allowlist:
+
+```sh
+review-desk mcp --repo-root /absolute/path/to/repository
+```
+
+Multiple `--repo-root` values are allowed. The server rejects repositories
+outside that list, rejects unknown tool arguments, limits each JSON-RPC message
+to 1 MiB, and applies a 30-second request deadline (override with
+`--timeout-ms`). Write tools require an idempotency key; resubmission also
+requires the expected current round, so a delayed agent write is rejected
+after another round arrives. Setup/onboarding that generates exact Claude Code
+and Codex MCP configuration is tracked separately in RD-N06.
+
 **Upgrading from 0.5.0:** the first database open upgrades it to schema v2 to
 record session ownership. Review Desk keeps a `reviews.db.v1.backup` alongside
 the database before upgrading; existing reviews, rounds, and comments are
@@ -351,7 +369,8 @@ working copy, still available as `review-desk report <repository>`.
 - The macOS and Windows apps support unified and side-by-side diff views.
 - The published macOS download is signed and notarized; Windows installer
   artifacts remain unsigned.
-- No MCP server yet; agents use the CLI.
+- MCP stdio server is available for agent submission, status, feedback, and
+  resubmission; setup/onboarding is tracked separately.
 - Review Desk does not run your project's tests or record their results.
 - Up to 300 files per round; Git output is capped at 8 MiB per command.
 - Comparing rounds assumes a shared base; if `--base` moves, `interdiff` says so.
