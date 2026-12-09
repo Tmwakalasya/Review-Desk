@@ -2,7 +2,7 @@ mod common;
 
 use common::{Repository, configure_unsafe_helpers};
 use review_desk::snapshot::{self, Change};
-use review_desk::store::{NewComment, NewReview, Side, Status, Store, Verdict};
+use review_desk::store::{NewComment, NewEvidence, NewReview, Side, Status, Store, Verdict};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -612,6 +612,79 @@ fn store_persists_state_and_tracks_viewed_files() {
     assert_eq!(round.info.summary, None);
     assert!(round.files[0].viewed);
     assert_eq!(round.comments[0].side, Some(Side::Old));
+}
+
+#[test]
+fn attention_map_is_advisory_and_tracks_review_state() {
+    let repo = Repository::new();
+    repo.write("a.txt", "one\n");
+    repo.commit();
+    repo.write("a.txt", "two\n");
+    let db = repo.0.join(".git/attention.db");
+    let captured = capture(&repo);
+    let mut store = Store::open(&db).unwrap();
+    let id = store
+        .create_review(
+            &NewReview {
+                title: "Attention",
+                request: None,
+                look_for: &[],
+                agent: None,
+                summary: None,
+                session: None,
+            },
+            &captured,
+        )
+        .unwrap();
+
+    let initial = store.round(id, None).unwrap();
+    assert!(initial.attention.iter().any(|s| s.code == "unviewed_files"));
+    assert!(initial.attention.iter().any(|s| s.code == "no_evidence"));
+    assert!(initial.attention.iter().all(|s| s.advisory));
+
+    let digest = initial.info.snapshot_digest.clone().unwrap();
+    store
+        .add_agent_evidence(
+            id,
+            1,
+            &NewEvidence {
+                digest: &digest,
+                provider: "test",
+                check_name: "unit",
+                result: "failed",
+                started_at: 1,
+                finished_at: 2,
+                run_id: None,
+            },
+        )
+        .unwrap();
+    let with_evidence = store.round(id, None).unwrap();
+    assert!(
+        with_evidence
+            .attention
+            .iter()
+            .any(|s| s.code == "unverified_evidence")
+    );
+    assert!(
+        with_evidence
+            .attention
+            .iter()
+            .any(|s| s.code == "reported_check_failure")
+    );
+
+    repo.write("a.txt", "three\n");
+    let changed = store.round(id, None).unwrap();
+    assert!(
+        changed
+            .attention
+            .iter()
+            .any(|s| s.code == "snapshot_changed")
+    );
+
+    let next = capture(&repo);
+    store.add_round(id, None, None, &next).unwrap();
+    let old = store.round(id, Some(1)).unwrap();
+    assert!(old.attention.iter().any(|s| s.code == "stale_evidence"));
 }
 
 #[test]

@@ -313,6 +313,27 @@ pub struct Round {
     /// available. This lets the UI distinguish the reviewed snapshot from
     /// later working-tree changes.
     pub current_snapshot_digest: Option<String>,
+    /// Rule-based review cues. These are advisory and never change review state.
+    pub attention: Vec<AttentionSignal>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttentionSignal {
+    pub code: String,
+    pub level: AttentionLevel,
+    pub title: String,
+    pub detail: String,
+    /// Always true: signals help a human decide what to inspect; they are not
+    /// correctness judgments and cannot approve, reject, or trust evidence.
+    pub advisory: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionLevel {
+    Info,
+    Caution,
+    High,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -772,12 +793,20 @@ impl Store {
         let current_snapshot_digest = current_snapshot_digest(&review.repo_root, &info.base)
             .ok()
             .flatten();
+        let attention = attention_signals(
+            &info,
+            &files,
+            &comments,
+            &evidence,
+            current_snapshot_digest.as_deref(),
+        );
         Ok(Round {
             info,
             files,
             comments,
             evidence,
             current_snapshot_digest,
+            attention,
         })
     }
 
@@ -1583,6 +1612,118 @@ fn load_evidence(
         })
     })
     .collect()
+}
+
+fn attention_signals(
+    info: &RoundInfo,
+    files: &[RoundFile],
+    comments: &[Comment],
+    evidence: &[Evidence],
+    current_snapshot_digest: Option<&str>,
+) -> Vec<AttentionSignal> {
+    let mut signals = Vec::new();
+    let mut add = |code: &str, level: AttentionLevel, title: String, detail: String| {
+        signals.push(AttentionSignal {
+            code: code.into(),
+            level,
+            title,
+            detail,
+            advisory: true,
+        });
+    };
+
+    if let Some(captured) = info.snapshot_digest.as_deref() {
+        match current_snapshot_digest {
+            Some(current) if current != captured => add(
+                "snapshot_changed",
+                AttentionLevel::High,
+                "Snapshot changed since capture".into(),
+                "The current working tree differs from the snapshot shown in this round; inspect the latest round before deciding.".into(),
+            ),
+            None => add(
+                "snapshot_unavailable",
+                AttentionLevel::Caution,
+                "Current snapshot unavailable".into(),
+                "The repository could not be re-captured, so the current working tree cannot be compared here.".into(),
+            ),
+            _ => {}
+        }
+    }
+
+    let unviewed = files.iter().filter(|file| !file.viewed).count();
+    if unviewed > 0 {
+        add(
+            "unviewed_files",
+            AttentionLevel::Caution,
+            "Files remain unmarked as viewed".into(),
+            format!(
+                "{unviewed} of {} captured files are not marked viewed; this is a review-progress cue, not proof that they were not inspected.",
+                files.len()
+            ),
+        );
+    }
+
+    let stale = evidence.iter().filter(|item| item.stale).count();
+    if stale > 0 {
+        add(
+            "stale_evidence",
+            AttentionLevel::High,
+            "Evidence is stale".into(),
+            format!("{stale} check record(s) do not match this round's current snapshot or round."),
+        );
+    }
+
+    let unverified = evidence.iter().filter(|item| !item.verified).count();
+    if unverified > 0 {
+        add(
+            "unverified_evidence",
+            AttentionLevel::Caution,
+            "Evidence is unverified".into(),
+            format!(
+                "{unverified} check record(s) are marked unverified; reported results still need human interpretation."
+            ),
+        );
+    }
+
+    let reported_failures = evidence
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.result.trim().to_ascii_lowercase().as_str(),
+                "failed" | "failure" | "error" | "cancelled" | "canceled" | "timed_out"
+            )
+        })
+        .count();
+    if reported_failures > 0 {
+        add(
+            "reported_check_failure",
+            AttentionLevel::High,
+            "A check reported a failure".into(),
+            format!(
+                "{reported_failures} recorded check result(s) look unsuccessful; verify the check and its scope."
+            ),
+        );
+    }
+
+    if evidence.is_empty() {
+        add(
+            "no_evidence",
+            AttentionLevel::Info,
+            "No check evidence recorded".into(),
+            "No checks are attached to this round; absence of evidence is not evidence that checks failed or passed.".into(),
+        );
+    }
+
+    if info.verdict.is_none() && comments.is_empty() && !files.is_empty() {
+        add(
+            "no_reviewer_notes",
+            AttentionLevel::Info,
+            "No reviewer notes yet".into(),
+            "The round has no comments or decision; use the diff and evidence to form your own review judgment.".into(),
+        );
+    }
+
+    signals
 }
 
 fn has_table(conn: &Connection, table: &str) -> Result<bool> {

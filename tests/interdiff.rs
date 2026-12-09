@@ -33,6 +33,7 @@ fn round(repo: &Repository, base: &str, number: i64) -> Round {
         comments: vec![],
         evidence: vec![],
         current_snapshot_digest: None,
+        attention: vec![],
     }
 }
 

@@ -16,6 +16,7 @@ struct ReviewPane: View {
                                 RequestSection(review: review)
                             }
                             RoundSection(review: review, round: round)
+                            AttentionSection(signals: round.attention)
                             EvidenceSection(evidence: round.evidence)
                             FilesSection(round: round)
                         }
@@ -33,6 +34,74 @@ struct ReviewPane: View {
             }
         }
         .background(Theme.paper)
+    }
+}
+
+private struct AttentionSection: View {
+    let signals: [AttentionSignal]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Eyebrow(text: "Attention map", trailing: "advisory")
+                Spacer()
+                Image(systemName: "info.circle")
+                    .foregroundStyle(Theme.tertiary)
+                    .help("Rule-based cues only. They do not judge correctness or change review state.")
+            }
+            if signals.isEmpty {
+                Text("No rule-based attention signals for this round.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.tertiary)
+            } else {
+                ForEach(signals) { signal in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: signal.level.symbol)
+                            .foregroundStyle(signal.level.color)
+                            .frame(width: 16)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(signal.title)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                            Text(signal.detail)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(signal.level.softColor))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
+                }
+            }
+        }
+    }
+}
+
+private extension AttentionLevel {
+    var symbol: String {
+        switch self {
+        case .info: "info.circle.fill"
+        case .caution: "exclamationmark.triangle.fill"
+        case .high: "octagon exclamationmark.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .info: Theme.accent
+        case .caution: Theme.amber
+        case .high: Theme.red
+        }
+    }
+
+    var softColor: Color {
+        switch self {
+        case .info: Theme.accentSoft
+        case .caution: Theme.amberSoft
+        case .high: Theme.redSoft
+        }
     }
 }
 
