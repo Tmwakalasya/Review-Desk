@@ -264,6 +264,7 @@ kbd {
 .why { padding-top: 40px; padding-bottom: 24px; }
 .cards.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 44px; }
 .why .card p { font-size: 15.5px; }
+.section-lede { max-width: 700px; margin: 18px 0 0; color: var(--ink-2); font-size: 18px; }
 .aside { margin: 28px 0 0; max-width: 760px; color: var(--ink-2); font-size: 16px; }
 
 /* Cards */
@@ -276,6 +277,9 @@ kbd {
 .card h3 { font-size: 16.5px; }
 .card p { margin: 8px 0 0; font-size: 15px; line-height: 1.55; }
 h2 + .cards { margin-top: 44px; }
+.plan-note { max-width: 760px; margin-top: 44px; padding: 22px 26px; border: 1px solid var(--rule); border-radius: 16px; background: var(--surface); }
+.plan-note h3 { margin: 0; font-size: 17px; }
+.plan-note p { margin: 8px 0 0; color: var(--ink-2); font-size: 15.5px; }
 
 /* Reading the diff */
 .heading-split { align-items: end; }
