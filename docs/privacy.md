@@ -17,6 +17,42 @@ another database path, and `review-desk db` prints the path currently selected.
 The database contains review metadata, comments, patches, and the captured text
 for submitted changes; it can therefore contain source code.
 
+## Export and retention
+
+Review Desk does not automatically expire or upload review data. Reviews remain
+in the selected database until a human explicitly deletes them. The database
+path is printed by `review-desk db`; `REVIEW_DESK_DB` selects a different path.
+
+Export one review as versioned, machine-readable JSON:
+
+```sh
+review-desk export REVIEW_ID --output /path/to/review.json
+```
+
+The export includes review metadata, every round, captured file text and
+patches, comments, and evidence. It is sensitive and is created without
+overwriting an existing file. Without `--output`, JSON is written to stdout.
+
+Deletion requires an explicit scope and `--confirm`; there is no promptless
+default scope:
+
+```sh
+review-desk delete REVIEW_ID --confirm
+review-desk delete --all --confirm
+```
+
+Deletion is transactional, uses SQLite foreign-key cascades for the selected
+review rows, and verifies after commit that the selected rows and dependent
+round/file/comment/evidence rows are absent. It removes stored audit data in
+that scope, so export first if it must be retained. It does not delete
+repositories, generated HTML reports, instruction files, Claude settings, or
+other user-owned files.
+
+This is logical database deletion, not a forensic secure-erase guarantee.
+SQLite upgrade backups (`reviews.db.v*.backup`), WAL/journal sidecars,
+filesystem snapshots, and exported files may retain copies and must be handled
+separately by the user or operating system.
+
 The `report` command writes a standalone HTML report. With `--output FILE`, it
 writes the report to that exact new file. Without `--output`, it writes to the
 operating system temporary directory as `review-desk-<review-id>.html` (the
@@ -60,24 +96,14 @@ the value with `review-desk db`. Delete generated reports from the temporary
 directory or their explicit output paths. Do not delete a repository's
 `AGENTS.md`, `CLAUDE.md`, or Claude settings wholesale: remove only the
 Review Desk instruction block or the Review Desk permission/hooks, preserving
-the rest of those user-owned files. The release does not provide an automatic
-cleanup or data-export command.
+the rest of those user-owned files. The export and review-deletion commands
+apply only to the selected Review Desk database.
 
 ## Network, telemetry, and diagnostics
 
-**Metrics are off by default.** If the user explicitly runs
-`review-desk metrics enable`, Review Desk stores a local-only ledger of fixed
-metadata events: activation, review-loop actions, and command failures. Each
-event contains only its allowlisted name, timestamp, app version, and broad
-platform. It never stores source, diffs, comments, filenames, repository
-names, secrets, review IDs, or other content, and this release has no network
-client or upload path.
-
-Use `review-desk metrics status` to inspect the setting and count,
-`review-desk metrics disable` to stop new events, or
-`review-desk metrics delete` to delete all local metrics and disable collection.
-Metrics are automatically pruned after 90 days. Disabling does not delete
-existing metrics; use the explicit delete command for that.
+**v0.6.0 collects no telemetry.** No analytics or crash-reporting service is
+documented in the v0.6.0 release metadata or present in the inspected source
+dependencies.
 
 The inspected v0.6.0 source contains no Review Desk network client, automatic
 upload path, or update-check implementation. The shipped binary's behavior is
