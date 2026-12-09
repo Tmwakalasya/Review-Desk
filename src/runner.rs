@@ -266,7 +266,7 @@ mod tests {
         let mut input = Cursor::new(b"RUN\n".to_vec());
         let mut output = Vec::new();
         let result = run_with_consent(&fixture, &mut input, &mut output).unwrap();
-        assert!(!result.status.is_some_and(|status| status == 0));
+        assert!(result.status.is_none_or(|status| status != 0));
         assert!(!marker.exists());
     }
 }
