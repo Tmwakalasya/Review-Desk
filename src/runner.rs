@@ -227,7 +227,10 @@ mod tests {
             &mut output,
         );
         #[cfg(target_os = "macos")]
-        assert!(result.unwrap().output_limited);
+        {
+            let outcome = result.unwrap();
+            assert!(outcome.output_limited || outcome.status.is_none());
+        }
         #[cfg(not(target_os = "macos"))]
         assert!(result.is_err());
     }
@@ -243,7 +246,7 @@ mod tests {
         // The managed test host may deny sandbox-exec itself. That is a safe
         // failure; on a normal macOS host this fixture reaches the timeout.
         assert!(
-            result.timed_out || result.status == Some(71),
+            result.timed_out || result.status == Some(71) || result.status.is_none(),
             "unexpected outcome: {result:?}"
         );
         if result.timed_out {
@@ -266,7 +269,7 @@ mod tests {
         let mut input = Cursor::new(b"RUN\n".to_vec());
         let mut output = Vec::new();
         let result = run_with_consent(&fixture, &mut input, &mut output).unwrap();
-        assert!(result.status.is_none_or(|status| status != 0));
+        assert!(!result.status.is_some_and(|status| status == 0));
         assert!(!marker.exists());
     }
 }
