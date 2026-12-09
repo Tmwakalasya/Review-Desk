@@ -23,12 +23,7 @@ was selected, check `REVIEW_DESK_DB` and the command output before sharing any
 files.
 
 For a machine-readable copy of a review, run `review-desk export REVIEW_ID`
-or provide `--output FILE`. To remove stored review data, use an explicit
-scope and confirmation: `review-desk delete REVIEW_ID --confirm` or
-`review-desk delete --all --confirm`. Deletion reports a post-delete
-verification and does not remove reports, repositories, or user-owned setup
-files. See [Privacy and local data](privacy.md) for retention and backup/WAL
-details.
+or provide `--output FILE`. Deletion is intentionally not exposed through the agent-reachable CLI. A future human-controlled review surface must authorize it; see [Privacy and local data](privacy.md) for retention and backup/WAL details.
 
 Support cannot confirm behavior not covered by the v0.6.0 source or release
 metadata. In particular, automatic update checks and crash-report submission
