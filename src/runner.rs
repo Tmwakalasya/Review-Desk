@@ -9,6 +9,15 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn setpgid(pid: std::ffi::c_int, pgid: std::ffi::c_int) -> std::ffi::c_int;
+    fn killpg(pgid: std::ffi::c_int, signal: std::ffi::c_int) -> std::ffi::c_int;
+}
+
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_LOG_LIMIT: usize = 64 * 1024;
 
@@ -84,6 +93,16 @@ fn run_isolated(config: &Config) -> crate::Result<Outcome> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    unsafe {
+        command.pre_exec(|| {
+            if setpgid(0, 0) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
     let mut child = command.spawn()?;
     let stdout = child.stdout.take().ok_or("runner stdout was not piped")?;
     let stderr = child.stderr.take().ok_or("runner stderr was not piped")?;
@@ -111,6 +130,10 @@ fn run_isolated(config: &Config) -> crate::Result<Outcome> {
         }
         if Instant::now() >= deadline {
             timed_out = true;
+            #[cfg(unix)]
+            unsafe {
+                let _ = killpg(child.id() as i32, 9);
+            }
             let _ = child.kill();
             let _ = child.wait();
             break;
