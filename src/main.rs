@@ -3,9 +3,9 @@ use review_desk::store::{
 };
 use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
 use std::env;
-use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::fs;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
