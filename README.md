@@ -36,7 +36,7 @@ loop between you and the agent; the pull request is for your team.
 
 ## Install
 
-**Download:** the [latest release](https://github.com/Tmwakalasya/Review-Desk/releases/latest)
+**Download:** the [v0.6.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.6.0)
 has the signed app and `review-desk` command for Apple silicon Macs (macOS 15+).
 Windows installers are not yet published.
 The app is signed with Developer ID and notarized by Apple.
