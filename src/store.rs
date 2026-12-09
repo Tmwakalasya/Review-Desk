@@ -641,16 +641,15 @@ impl Store {
         let review = load_review(&tx, review_id)?;
         let round = round_on_screen(&review, round)?;
         undecided(review_id, round)?;
-        if verdict == Verdict::Approved {
-            if let Some(current) = current_snapshot_digest(&review.repo_root, &round.base)? {
-                if round.snapshot_digest.as_deref() != Some(current.as_str()) {
-                    return Err(format!(
-                        "The repository changed since round {} was captured. Read and submit the current snapshot before approving.",
-                        round.number
-                    )
-                    .into());
-                }
-            }
+        if verdict == Verdict::Approved
+            && let Some(current) = current_snapshot_digest(&review.repo_root, &round.base)?
+            && round.snapshot_digest.as_deref() != Some(current.as_str())
+        {
+            return Err(format!(
+                "The repository changed since round {} was captured. Read and submit the current snapshot before approving.",
+                round.number
+            )
+            .into());
         }
         let note = note.map(str::trim).filter(|note| !note.is_empty());
         if let Some(note) = note {
@@ -1043,14 +1042,12 @@ fn load_review(conn: &Connection, id: i64) -> Result<Review> {
         row.ok_or_else(|| format!("Review #{id} does not exist."))?;
     let rounds = load_rounds(conn, id)?;
     let mut status = Status::derive(closed_at, rounds.last().and_then(|round| round.verdict));
-    if status == Status::Approved {
-        if let Some(round) = rounds.last() {
-            if let Some(current) = current_snapshot_digest(&repo_root, &round.base)? {
-                if round.snapshot_digest.as_deref() != Some(current.as_str()) {
-                    status = Status::NeedsReview;
-                }
-            }
-        }
+    if status == Status::Approved
+        && let Some(round) = rounds.last()
+        && let Some(current) = current_snapshot_digest(&repo_root, &round.base)?
+        && round.snapshot_digest.as_deref() != Some(current.as_str())
+    {
+        status = Status::NeedsReview;
     }
     Ok(Review {
         id,
