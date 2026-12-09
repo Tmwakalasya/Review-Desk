@@ -1,6 +1,6 @@
 # Review Desk threat model
 
-Status: reviewed 2026-12-09 for the v0.6.0 Mac release, the RD-N01/RD-N02
+Status: reviewed 2026-12-09 for the v0.7.0 Mac release, the RD-N01/RD-N02
 implementation on which it depends, and the optional RD-N17 runner.
 
 ## Security claim and scope
