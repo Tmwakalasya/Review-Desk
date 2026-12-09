@@ -27,6 +27,8 @@ struct SetupPlan: Codable {
     let allowClaude: Bool
     let requireApproval: Bool
     let database: String?
+    let mcp: Bool
+    let removeMcp: Bool
 
     func requestValue() throws -> Any {
         let encoder = JSONEncoder()
@@ -102,7 +104,8 @@ final class ProjectSetup {
             try checkCLI()
             plan = try Core.call(["op": "setup_preview", "path": project.path,
                                   "agent": agent.rawValue, "command": command,
-                                  "require_approval": requireApproval], database: database)
+                                  "require_approval": requireApproval,
+                                  "mcp": true], database: database)
         } catch { self.error = error.localizedDescription }
     }
 

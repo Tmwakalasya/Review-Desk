@@ -19,6 +19,10 @@ enum Request {
         /// Install the Claude Code hooks that hold a session until approval.
         #[serde(default)]
         require_approval: bool,
+        #[serde(default)]
+        mcp: bool,
+        #[serde(default)]
+        remove_mcp: bool,
     },
     SetupApply {
         plan: crate::init::Setup,
@@ -93,14 +97,18 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             agent,
             command,
             require_approval,
+            mcp,
+            remove_mcp,
         } => {
-            return Ok(serde_json::to_value(crate::init::preview_with_hooks(
+            return Ok(serde_json::to_value(crate::init::preview_with_mcp(
                 Path::new(&path),
                 agent,
                 &command,
                 false,
                 require_approval,
                 Some(db.to_str().ok_or("Database path is not UTF-8")?),
+                mcp,
+                remove_mcp,
             )?)?);
         }
         Request::SetupApply { plan } => {

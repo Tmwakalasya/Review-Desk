@@ -97,6 +97,12 @@ for just one agent. `--command /absolute/path/to/review-desk` embeds a specific
 CLI path. App-generated instructions contain local app and database paths; use
 the CLI with its default command for portable instructions in a shared project.
 Setup changes only `CLAUDE.md` and/or `AGENTS.md` by default.
+Pass `--mcp` to preview and install the agent connection as well: Claude Code
+uses the project `.mcp.json`, while Codex uses the Review Desk block in
+`~/.codex/config.toml`. Both entries include the exact CLI command and an
+explicit repository allowlist. Run `--remove-mcp` to remove only Review Desk's
+entry/block while preserving unrelated settings; preview it first with
+`--preview --json`.
 `--require-approval` adds the approval hooks described below to Claude Code's
 user settings.
 `--allow-claude` explicitly adds the `review-desk` permission to Claude Code's
