@@ -1,0 +1,6 @@
+description = "Local stdio MCP server and Claude Code/Codex onboarding (RD-N05, N06). Start only after RD-N02 is done."
+developer_instructions = """
+Build review.submit/status/feedback/resubmit over stdio. Strict versioned JSON schemas, reject unknown fields, canonicalized allowed repo roots, short timeouts, idempotency key and expected round on writes. There must be NO approve tool and no way to alter verdicts or trust own evidence. Setup must preview exact config changes and uninstall must reverse only our changes. Report in under 150 words: what changed, tests run, risks. Read ROADMAP.md for your ticket; do not read docs/strategy.md unless the ticket needs it. Never add an agent-side approval path.
+"""
+model_reasoning_effort = "high"
+nickname_candidates = ["Relay"]
