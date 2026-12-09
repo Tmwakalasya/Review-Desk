@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Review Desk · Code review for your coding agents</title>
-  <meta name="description" content="A Mac app and command-line tool for reviewing the work coding agents hand you. The agent submits, you comment and approve or send it back, and it fixes what you flagged until it's right.">
+  <meta name="description" content="A local-first Mac app, Windows preview, and command-line tool for reviewing the work coding agents hand you. The agent submits, you comment and approve or send it back, and it fixes what you flagged until it's right.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Review Desk">
   <meta property="og:description" content="Code review for your coding agents. They submit their work, you comment and approve or send it back, and they fix it until it's right.">
@@ -47,6 +47,7 @@
           <a class="button" href="https://github.com/Tmwakalasya/Review-Desk">View on GitHub</a>
         </div>
         <p class="fine">macOS 15 or later on Apple silicon. Signed and notarized. Reads your repository and never changes it.</p>
+        <p class="fine">Windows is in preview: Tauri and unsigned x64 installer builds are available for development validation only. Windows 11 ARM64 acceptance and signing are not complete.</p>
       </div>
       <div class="hero-stage">
         <div class="band" aria-hidden="true"></div>
@@ -301,6 +302,7 @@ you started from. Later rounds reuse the first round's base.</pre>
           <p class="eyebrow">Install</p>
           <h2>Download it, or build it.</h2>
           <p>Review Desk v0.6.0 needs macOS 15 or later on an Apple silicon Mac. The download is signed with Developer ID and notarized by Apple, and includes the <code>review-desk</code> command.</p>
+          <p>Windows support is a development preview built with Tauri. CI validates the Rust and Tauri builds and an unsigned x64 installer artifact, but there is no supported Windows release yet; ARM64 installed-app acceptance, signing, and updates remain outstanding.</p>
           <p>Version 0.6.0 also adds an optional Claude Code approval hook: it asks a session to keep working while its submitted review is open, and lets you interrupt it at any time.</p>
           <div class="actions left">
             <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac <span class="arrow" aria-hidden="true">→</span></a>
