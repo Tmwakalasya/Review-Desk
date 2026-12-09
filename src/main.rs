@@ -1,12 +1,12 @@
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
-use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
+use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, runner, snapshot};
 use std::env;
 #[cfg(unix)]
 use std::fs;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -56,6 +56,8 @@ Other
                                Run by those Claude Code hooks (reads stdin)
   mcp --repo-root PATH [--repo-root PATH] [--db PATH] [--timeout-ms N]
                                Run the agent-only MCP stdio server
+  run --repo PATH --timeout-ms N --max-log-bytes N -- COMMAND [ARGS...]
+                               Run a command after explicit human consent
   report REPO [--output FILE]  Write a standalone HTML page of a working copy
   db                           Print the database path
 
@@ -138,6 +140,7 @@ fn run() -> Result<u8> {
                 &["--repo-root", "--db", "--timeout-ms"],
                 &[],
             )?)?,
+            "run" => run_command(rest)?,
             "db" => println!("{}", default_path()?.display()),
             "metrics" => metrics(&Args::parse(rest, &[], &[])?)?,
             "submit" => submit(&Args::parse(
@@ -501,6 +504,60 @@ fn run_mcp(args: &Args) -> Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     server.serve(stdin.lock(), stdout.lock())
+}
+
+fn run_command(raw: &[String]) -> Result<()> {
+    let (options, command) = raw
+        .iter()
+        .position(|arg| arg == "--")
+        .map(|index| (&raw[..index], &raw[index + 1..]))
+        .ok_or("Usage: review-desk run --repo PATH [--timeout-ms N] [--max-log-bytes N] -- COMMAND [ARGS...]")?;
+    let args = Args::parse(options, &["--repo", "--timeout-ms", "--max-log-bytes"], &[])?;
+    if !args.positional.is_empty() || command.is_empty() {
+        return Err("Usage: review-desk run --repo PATH [--timeout-ms N] [--max-log-bytes N] -- COMMAND [ARGS...]".into());
+    }
+    let timeout = args
+        .one("--timeout-ms")?
+        .map(|value| value.parse::<u64>().map(Duration::from_millis))
+        .transpose()
+        .map_err(|_| "--timeout-ms expects a non-negative integer")?
+        .unwrap_or(runner::DEFAULT_TIMEOUT);
+    let log_limit = args
+        .one("--max-log-bytes")?
+        .map(|value| value.parse::<usize>())
+        .transpose()
+        .map_err(|_| "--max-log-bytes expects a positive integer")?
+        .unwrap_or(runner::DEFAULT_LOG_LIMIT);
+    let config = runner::Config {
+        repository: PathBuf::from(args.one("--repo")?.ok_or("--repo is required")?),
+        command: command.to_vec(),
+        timeout,
+        log_limit,
+    };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    if !stdin.is_terminal() {
+        return Err("runner requires an interactive terminal for human consent".into());
+    }
+    let outcome = runner::run_with_consent(&config, &mut stdin.lock(), &mut output)?;
+    if !outcome.stdout.is_empty() {
+        writeln!(output, "--- stdout ---\n{}", outcome.stdout)?;
+    }
+    if !outcome.stderr.is_empty() {
+        writeln!(output, "--- stderr ---\n{}", outcome.stderr)?;
+    }
+    if outcome.timed_out {
+        return Err("runner timed out; the child was terminated".into());
+    }
+    if outcome.output_limited {
+        return Err("runner log limit exceeded; the child was terminated".into());
+    }
+    match outcome.status {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("runner command exited with status {code}").into()),
+        None => Err("runner command did not report an exit status".into()),
+    }
 }
 
 /// How the blocked agent should run review-desk: the executable this hook ran
