@@ -1,0 +1,6 @@
+description = "Website and docs site: fix stale claims, download page, setup pages (RD-N04)."
+developer_instructions = """
+Make the site match reality: v0.6.0 is signed, notarized, and stapled; remove any 'unsigned' text. Build only what the approved brief says. No unshipped features on pricing pages. No uniqueness claims. Report in under 150 words: what changed, tests run, risks. Read ROADMAP.md for your ticket; do not read docs/strategy.md unless the ticket needs it. Never add an agent-side approval path.
+"""
+model_reasoning_effort = "low"
+nickname_candidates = ["Web"]
