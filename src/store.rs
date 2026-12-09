@@ -332,6 +332,7 @@ impl Store {
         }
         let mut conn = Connection::open(path)
             .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
+        secure_file_permissions(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         // WAL lets the app read while an agent's CLI call writes.
@@ -719,7 +720,10 @@ fn back_up(conn: &Connection, path: &Path, version: i64) -> Result<()> {
     }
     let target = backup.to_str().ok_or("Database path is not UTF-8")?;
     match conn.execute("VACUUM INTO ?1", [target]) {
-        Ok(_) => validate_backup(&backup, version),
+        Ok(_) => {
+            secure_file_permissions(&backup)?;
+            validate_backup(&backup, version)
+        }
         // A failed VACUUM may leave a partial file. Only accept another
         // process's backup if it is a readable, complete database of this version.
         Err(error) if backup.exists() => validate_backup(&backup, version).map_err(|validation| {
@@ -738,12 +742,25 @@ fn back_up(conn: &Connection, path: &Path, version: i64) -> Result<()> {
 }
 
 fn validate_backup(path: &Path, version: i64) -> Result<()> {
+    secure_file_permissions(path)?;
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let integrity: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if integrity != "ok" || found != version {
         return Err(format!("{} is not a complete schema version {version} backup. Preserve it elsewhere and retry the upgrade.", path.display()).into());
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn secure_file_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn secure_file_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -1010,6 +1027,30 @@ fn load_comments(conn: &Connection, round_id: i64) -> Result<Vec<Comment>> {
 mod tests {
     use super::resolve_default_path;
     use std::path::PathBuf;
+
+    #[cfg(unix)]
+    #[test]
+    fn database_files_are_private_to_the_owner() {
+        use super::Store;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "review-desk-permissions-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _store = Store::open(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(_store);
+        let _ = fs::remove_file(path);
+    }
 
     #[test]
     fn explicit_database_override_wins_without_platform_directories() {
