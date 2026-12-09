@@ -1,0 +1,86 @@
+# Privacy and local data
+
+This page describes the Review Desk v0.6.0 implementation and release metadata.
+Review Desk is local-first: reviews are stored in a local SQLite database and
+the review loop does not require an account or Review Desk server.
+
+## What is stored locally
+
+On macOS, the default database is exactly:
+
+```text
+~/Library/Application Support/Review Desk/reviews.db
+```
+
+The CLI and Mac app share that file. `REVIEW_DESK_DB` overrides the default with
+another database path, and `review-desk db` prints the path currently selected.
+The database contains review metadata, comments, patches, and the captured text
+for submitted changes; it can therefore contain source code.
+
+The `report` command writes a standalone HTML report. With `--output FILE`, it
+writes the report to that exact new file. Without `--output`, it writes to the
+operating system temporary directory as `review-desk-<review-id>.html` (the
+exact temporary-directory prefix is OS-controlled). Reports contain the
+captured review content.
+
+Project setup can also write or update the Review Desk instruction block in the
+repository's `AGENTS.md` and/or `CLAUDE.md`. With the relevant opt-in flags it
+can update Claude Code's settings file: `$CLAUDE_CONFIG_DIR/settings.json`, or
+`~/.claude/settings.json` when that variable is not set. Those files are not
+Review Desk's database and are not removed by deleting the app.
+
+If `--require-approval` is enabled, the optional Claude Code SessionStart hook
+appends `export REVIEW_DESK_SESSION=...` to the `CLAUDE_ENV_FILE` path supplied
+by Claude Code. The location and retention of that environment file are owned
+by Claude Code and are **UNVERIFIED** here. The app's screenshot mode also
+writes a PNG only when the user supplies an explicit `--snapshot FILE` path.
+
+The app stores display and notification preferences in macOS `UserDefaults`.
+The OS-managed on-disk location of those preferences is **UNVERIFIED** here.
+
+## Uninstall and deletion
+
+The v0.6.0 macOS release is a zip containing an app and CLI; the repository has
+no dedicated uninstaller. Moving `Review Desk.app` to the Trash removes the app
+bundle only. It does not remove the default database, a database selected with
+`REVIEW_DESK_DB`, reports, a CLI copied to `~/.local/bin`, repository instruction
+files, or Claude Code settings. Whether macOS removes notification permission
+records when the app is removed is **UNVERIFIED**.
+
+To remove the default database manually, first quit Review Desk and verify the
+path, then run:
+
+```sh
+db="$HOME/Library/Application Support/Review Desk/reviews.db"
+test -f "$db" && rm -f -- "$db"
+```
+
+If `REVIEW_DESK_DB` was used, delete that specific file instead, after checking
+the value with `review-desk db`. Delete generated reports from the temporary
+directory or their explicit output paths. Do not delete a repository's
+`AGENTS.md`, `CLAUDE.md`, or Claude settings wholesale: remove only the
+Review Desk instruction block or the Review Desk permission/hooks, preserving
+the rest of those user-owned files. The release does not provide an automatic
+cleanup or data-export command.
+
+## Network, telemetry, and diagnostics
+
+**v0.6.0 collects no telemetry.** No analytics or crash-reporting service is
+documented in the v0.6.0 release metadata or present in the inspected source
+dependencies.
+
+The inspected v0.6.0 source contains no Review Desk network client, automatic
+upload path, or update-check implementation. The shipped binary's behavior is
+**UNVERIFIED** beyond that source review for:
+
+- automatic update checks;
+- crash-report submission by macOS or another host component; and
+- network behavior introduced by future builds or local security software.
+
+The app has a user-invoked “Report a problem” link that opens this URL in the
+default browser:
+`https://github.com/Tmwakalasya/Review-Desk/issues/new`. Review Desk does not
+attach source, diffs, comments, filenames, repository names, or diagnostics to
+that link. The browser and GitHub handle any request after the user clicks it;
+their collection is outside Review Desk's implementation.
+

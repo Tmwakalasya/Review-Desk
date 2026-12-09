@@ -36,7 +36,7 @@ loop between you and the agent; the pull request is for your team.
 
 ## Install
 
-**Download:** the [latest release](https://github.com/Tmwakalasya/Review-Desk/releases/latest)
+**Download:** the [v0.6.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.6.0)
 has the signed app and `review-desk` command for Apple silicon Macs (macOS 15+).
 Windows installers are not yet published.
 The app is signed with Developer ID and notarized by Apple.
@@ -293,6 +293,9 @@ are detected, but content-only edits during a capture can still race.
 One SQLite file shared by the CLI, agents, and the Mac app:
 `~/Library/Application Support/Review Desk/reviews.db`, or `REVIEW_DESK_DB`.
 `review-desk db` prints the path. It contains source code from submitted changes.
+
+See the [privacy and local-data guide](docs/privacy.md), [security policy](SECURITY.md),
+and [support guide](docs/support.md) for storage, uninstall, network, and contact details.
 
 ## Contributing and checks
 

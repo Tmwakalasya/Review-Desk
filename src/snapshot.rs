@@ -7,6 +7,7 @@ use serde::Serialize;
 use similar::TextDiff;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::Hasher;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -240,6 +241,18 @@ fn parse_raw(bytes: &[u8]) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WorkingIdentity {
+    Symlink(String),
+    Regular { length: u64, digest: u64 },
+    Other { directory: bool, length: u64 },
+}
+
+struct WorkingFile {
+    content: Content,
+    identity: WorkingIdentity,
+}
+
 enum Content {
     Text(String),
     Unavailable(String),
@@ -330,34 +343,60 @@ fn read_blobs(root: &Path, ids: &[&str]) -> Result<HashMap<String, Content>> {
     Ok(contents)
 }
 
-fn read_working_file(root: &Path, relative: &str) -> Result<Content> {
+fn read_working_file(root: &Path, relative: &str) -> Result<WorkingFile> {
     let path = root.join(relative);
     let metadata =
         fs::symlink_metadata(&path).map_err(|error| format!("Cannot read {relative}: {error}"))?;
     if metadata.file_type().is_symlink() {
         let target = fs::read_link(&path)?;
-        return Ok(Content::Unavailable(format!(
-            "Symbolic link to {} (target not read).",
-            target.display()
-        )));
+        return Ok(WorkingFile {
+            content: Content::Unavailable(format!(
+                "Symbolic link to {} (target not read).",
+                target.display()
+            )),
+            identity: WorkingIdentity::Symlink(target.display().to_string()),
+        });
     }
     if !metadata.is_file() {
-        return Ok(Content::Unavailable(
-            "Not a regular file; content not read.".into(),
-        ));
+        return Ok(WorkingFile {
+            content: Content::Unavailable("Not a regular file; content not read.".into()),
+            identity: WorkingIdentity::Other {
+                directory: metadata.is_dir(),
+                length: metadata.len(),
+            },
+        });
     }
-    if metadata.len() > MAX_CONTENT {
-        return Ok(too_large("Working tree", metadata.len()));
-    }
-    // Bounded read: the file can grow after its metadata was inspected.
+    let mut file = fs::File::open(&path)?;
     let mut bytes = Vec::new();
-    fs::File::open(&path)?
-        .take(MAX_CONTENT + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_CONTENT {
-        return Ok(too_large("Working tree", bytes.len() as u64));
+    let mut digest = std::collections::hash_map::DefaultHasher::new();
+    let mut length = 0;
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        let count = file.read(&mut chunk)?;
+        if count == 0 {
+            break;
+        }
+        digest.write(&chunk[..count]);
+        length += count as u64;
+        if bytes.len() <= MAX_CONTENT as usize {
+            bytes.extend_from_slice(&chunk[..count]);
+            if bytes.len() > MAX_CONTENT as usize {
+                bytes.clear();
+            }
+        }
     }
-    Ok(classify(bytes, "Working tree"))
+    let content = if length > MAX_CONTENT {
+        too_large("Working tree", length)
+    } else {
+        classify(bytes, "Working tree")
+    };
+    Ok(WorkingFile {
+        content,
+        identity: WorkingIdentity::Regular {
+            length,
+            digest: digest.finish(),
+        },
+    })
 }
 
 /// Each side of a file: missing (added or deleted), text, or not comparable.
@@ -412,7 +451,11 @@ fn build_patch(
     (!body.is_empty()).then(|| format!("diff --git a/{old_path} b/{new_path}\n{body}"))
 }
 
-fn read_entry(root: &Path, entry: &Entry, blobs: &HashMap<String, Content>) -> Result<FileChange> {
+fn read_entry(
+    root: &Path,
+    entry: &Entry,
+    blobs: &HashMap<String, Content>,
+) -> Result<(FileChange, Option<WorkingIdentity>)> {
     let mut notices: Vec<String> = entry.mode_change.iter().cloned().collect();
     let before = match (&entry.old_blob, entry.submodule) {
         (_, true) => Version::Unreadable,
@@ -431,12 +474,16 @@ fn read_entry(root: &Path, entry: &Entry, blobs: &HashMap<String, Content>) -> R
         },
     };
     // The working file is read once; its patch is built from this same text.
-    let after = if entry.submodule {
-        Version::Unreadable
+    let (after, identity) = if entry.submodule {
+        (Version::Unreadable, None)
     } else if entry.change == Change::Deleted {
-        Version::Absent
+        (Version::Absent, None)
     } else {
-        Version::from(read_working_file(root, &entry.path)?, &mut notices)
+        let working = read_working_file(root, &entry.path)?;
+        (
+            Version::from(working.content, &mut notices),
+            Some(working.identity),
+        )
     };
     let old_path = entry.previous_path.as_deref().unwrap_or(&entry.path);
     let patch = build_patch(old_path, &entry.path, &before, &after);
@@ -459,15 +506,18 @@ fn read_entry(root: &Path, entry: &Entry, blobs: &HashMap<String, Content>) -> R
     if entry.conflict {
         notices.push("Unresolved merge conflict.".into());
     }
-    Ok(FileChange {
-        path: entry.path.clone(),
-        previous_path: entry.previous_path.clone(),
-        change: entry.change,
-        patch,
-        notice: (!notices.is_empty()).then(|| notices.join(" ")),
-        before: before.text().map(str::to_owned),
-        after: after.text().map(str::to_owned),
-    })
+    Ok((
+        FileChange {
+            path: entry.path.clone(),
+            previous_path: entry.previous_path.clone(),
+            change: entry.change,
+            patch,
+            notice: (!notices.is_empty()).then(|| notices.join(" ")),
+            before: before.text().map(str::to_owned),
+            after: after.text().map(str::to_owned),
+        },
+        identity,
+    ))
 }
 
 /// Paths with unresolved merge conflicts in the index.
@@ -490,6 +540,10 @@ fn unmerged_paths(root: &Path) -> Result<Vec<String>> {
 /// Capture every difference between `base` and the working tree, including
 /// staged, unstaged, committed-since-base, and untracked (not ignored) files.
 pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
+    capture_inner(root, base, || {})
+}
+
+fn capture_inner(root: &Path, base: &str, after_files: impl FnOnce()) -> Result<Snapshot> {
     let head = optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let branch = optional_line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     let tracked = tracked_changes(root, base)?;
@@ -527,15 +581,30 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
         .filter_map(|entry| entry.old_blob.as_deref())
         .collect();
     let blobs = read_blobs(root, &ids)?;
-    let files = entries
+    let captured = entries
         .iter()
         .map(|entry| read_entry(root, entry, &blobs))
         .collect::<Result<Vec<_>>>()?;
+    let files = captured
+        .iter()
+        .map(|(file, _)| file.clone())
+        .collect::<Vec<_>>();
+    after_files();
     // Catch files appearing, disappearing or HEAD moving mid-capture. Content-only
-    // writes to already-changed files can still race: pause agents while submitting.
+    // writes to already-changed files are checked independently of Git's stat cache.
     if tracked_changes(root, base)? != tracked
         || untracked_files(root)? != untracked
         || optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])? != head
+        || captured
+            .iter()
+            .zip(entries.iter())
+            .any(|((_, identity), entry)| {
+                identity.as_ref().is_some_and(|expected| {
+                    read_working_file(root, &entry.path)
+                        .map(|working| working.identity != *expected)
+                        .unwrap_or(true)
+                })
+            })
     {
         return Err("The repository changed during capture. Pause writes and submit again.".into());
     }
@@ -549,4 +618,50 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
         base: base.to_owned(),
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-C", root.to_str().unwrap()])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn detects_mutation_of_an_already_changed_file_mid_capture() {
+        let root = std::env::temp_dir().join(format!(
+            "review-desk-snapshot-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        git(&root, &["config", "user.name", "Review Desk Test"]);
+        git(&root, &["config", "user.email", "tests@example.invalid"]);
+        fs::write(root.join("file.txt"), "base\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "--quiet", "-m", "base"]);
+        fs::write(root.join("file.txt"), "already changed\n").unwrap();
+        let base = resolve_base(&root, None).unwrap();
+        let result = capture_inner(&root, &base, || {
+            fs::write(root.join("file.txt"), "changed during capture\n").unwrap();
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("changed during capture")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }
