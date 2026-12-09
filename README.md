@@ -27,6 +27,17 @@ Review Desk is being developed as product infrastructure for agent-assisted
 software teams, not as a hosted replacement for GitHub or your existing code
 review system.
 
+### Product status
+
+- **macOS:** v0.7.0 release candidate; signed and notarized release pending publication
+- **Windows:** development preview; not yet a supported release
+- **Core, CLI, local review loop, and MCP:** free and MIT-licensed
+- **Commercial direction:** evidence, enforcement, team workflows, hosting, and support
+
+Review Desk is being developed as product infrastructure for agent-assisted
+software teams, not as a hosted replacement for GitHub or your existing code
+review system.
+
 An agent finishes a task and submits it for review. You read the diff, comment
 on lines, and approve or request changes. The agent reads your feedback as
 Markdown, fixes it, and submits the next round. You then see only what changed
