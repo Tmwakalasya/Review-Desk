@@ -10,6 +10,14 @@ Use GitHub's **private vulnerability reporting** for this repository. Please do
 not put sensitive vulnerability details in a public issue. Review Desk has no
 security email address.
 
+## Threat model
+
+The release threat-model pass, including residual risks and verification
+evidence, is in [docs/threat-model.md](docs/threat-model.md). It covers the
+local review loop, malicious repository content, prompt injection, symlinks,
+TOCTOU, database tampering, stale approvals, agent setup, future GitHub-token
+boundaries, and supply-chain risk.
+
 ## Privacy boundary
 
 The core, CLI, and Mac app are local-first. Submitted review data is written to
