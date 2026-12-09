@@ -3,6 +3,10 @@ use review_desk::store::{
 };
 use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
 use std::env;
+#[cfg(unix)]
+use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,6 +41,9 @@ For local metrics (off by default)
   metrics status               Show local metrics state and event count
   metrics enable|disable       Change opt-in collection
   metrics delete               Delete all local metrics and disable collection
+
+Data lifecycle (reviewer-only)
+  export ID [--output FILE]    Export one review as versioned JSON
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
@@ -162,6 +169,7 @@ fn run() -> Result<u8> {
             )?,
             "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
             "close" => close(&Args::parse(rest, &[], &[])?)?,
+            "export" => export_review(&Args::parse(rest, &["--output", "-o"], &[])?)?,
             "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
             other => {
                 return Err(format!(
@@ -825,6 +833,36 @@ fn close(args: &Args) -> Result<()> {
     let id = args.id_only("close ID")?;
     Store::open_default()?.close(id)?;
     println!("Closed review #{id}.");
+    Ok(())
+}
+
+fn export_review(args: &Args) -> Result<()> {
+    let id = args.id_only("export ID [--output FILE]")?;
+    let export = Store::open_default()?.export_review(id)?;
+    let json = serde_json::to_string_pretty(&export)?;
+    if let Some(path) = args.one("--output")?.or(args.one("-o")?) {
+        let path = PathBuf::from(path);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|error| format!("Cannot create export {}: {error}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(json.as_bytes())?;
+        file.write_all(b"\n")?;
+        println!("Exported review #{id} as JSON to {}.", path.display());
+    } else {
+        println!("{json}");
+    }
     Ok(())
 }
 

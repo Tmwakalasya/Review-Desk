@@ -257,6 +257,7 @@ review-desk feedback 1 --wait 90           # exit 4 = still waiting: run again
 # You:
 review-desk list
 review-desk show 1 --diff
+review-desk export 1 --output /tmp/review-1.json
 review-desk comment 1 --file src/drafts.ts --line 42 "Clear the draft after sending"
 review-desk request-changes 1 "Also add a test for two rooms"
 

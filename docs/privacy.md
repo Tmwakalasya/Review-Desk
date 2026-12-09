@@ -17,6 +17,29 @@ another database path, and `review-desk db` prints the path currently selected.
 The database contains review metadata, comments, patches, and the captured text
 for submitted changes; it can therefore contain source code.
 
+## Export and retention
+
+Review Desk does not automatically expire or upload review data. Reviews remain
+in the selected database until a human explicitly deletes them. The database
+path is printed by `review-desk db`; `REVIEW_DESK_DB` selects a different path.
+
+Export one review as versioned, machine-readable JSON:
+
+```sh
+review-desk export REVIEW_ID --output /path/to/review.json
+```
+
+The export includes review metadata, every round, captured file text and
+patches, comments, and evidence. It is sensitive and is created without
+overwriting an existing file. Without `--output`, JSON is written to stdout.
+
+Deletion of stored review data is intentionally not exposed through the agent-reachable CLI. A future human-controlled review surface must authorize it; until then, retain the database or remove it through the host operating system with the same backup/WAL caveats below.
+
+This is logical database deletion, not a forensic secure-erase guarantee.
+SQLite upgrade backups (`reviews.db.v*.backup`), WAL/journal sidecars,
+filesystem snapshots, and exported files may retain copies and must be handled
+separately by the user or operating system.
+
 The `report` command writes a standalone HTML report. With `--output FILE`, it
 writes the report to that exact new file. Without `--output`, it writes to the
 operating system temporary directory as `review-desk-<review-id>.html` (the
