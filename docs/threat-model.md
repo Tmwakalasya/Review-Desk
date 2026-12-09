@@ -1,7 +1,7 @@
 # Review Desk threat model
 
-Status: reviewed 2026-12-09 for the v0.6.0 Mac release and the RD-N01/RD-N02
-implementation on which it depends.
+Status: reviewed 2026-12-09 for the v0.6.0 Mac release, the RD-N01/RD-N02
+implementation on which it depends, and the optional RD-N17 runner.
 
 ## Security claim and scope
 
@@ -23,6 +23,7 @@ implemented in v0.6.0; they are treated as future integration boundaries.
 | Verdict and round identity | Reviewer/app to SQLite | A verdict applies to the round and snapshot the reviewer selected. |
 | Review database and reports | Local user account to filesystem | Confidentiality and integrity are best-effort local filesystem properties, not cryptographic guarantees. |
 | Agent instructions and hooks | Review Desk setup to agent runtime | Setup changes only previewed, user-owned files and never provides an agent approval operation. |
+| Optional local runner | Reviewer consent to an OS sandbox | A command may inspect or modify only the selected repository, within best-effort OS limits. |
 | Future tokens and remote checks | External provider to Review Desk | Not trusted or consumed by this release. |
 
 The reviewer and the local user account are trusted to make decisions. A
@@ -49,6 +50,7 @@ product is generally tamper-proof.
 | T10 | A future GitHub token or remote check is accepted with excess authority or mistaken identity. | High | v0.6.0 has no GitHub token handling, GitHub importer, or remote approval gate. RD-N08/RD-N09 must define least privilege, exact-SHA mapping, token redaction, and stale/failed-run behavior before implementation. | Out of scope; no open release risk |
 | T11 | A dependency, vendored syntax highlighter, build tool, or release artifact is compromised. | High | Rust dependency versions are pinned in `Cargo.toml`/`Cargo.lock`; CI selects an explicit Rust toolchain for its checks; the Mac artifact is signed and notarized; syntax highlighting runs as data-to-token conversion and Swift verifies source reconstruction. No dependency is granted repository write or network authority by Review Desk. | Residual medium; supply-chain process risk remains |
 | T12 | Resource exhaustion uses huge files, too many files, pathological diffs, or oversized comments to deny review. | Low | Capture caps files at 300 and displayed content at 512 KiB, Git output at 8 MiB, diff work at two seconds, and comments at 20,000 characters. | Closed |
+| T13 | A malicious fixture run by the optional runner writes outside the repository, reaches the network, or runs indefinitely. | High | RD-N17 requires the interactive `RUN` consent phrase, uses macOS `sandbox-exec` with default deny and no network permission, bounds each output stream, and terminates after a timeout. Malicious-fixture and timeout tests exist. | Closed for tested macOS path; residual same-user/kernel/OS-sandbox risk |
 
 ## Residual risk and decisions
 
@@ -69,6 +71,13 @@ Before adding GitHub, MCP, evidence, or hosted functionality, update this
 model with the new trust boundaries and tests. In particular, no future
 integration may add an agent approval operation or treat agent-reported data as
 verified human or local-runner evidence.
+
+The optional runner is not a security boundary against the reviewer’s own
+account, a compromised kernel/OS, sandbox escapes, or commands that deliberately
+destroy files inside the selected repository. It is macOS-only in this release;
+other platforms fail closed rather than silently running unsandboxed. Runner
+output is returned to the terminal only, is capped per stream, and is not
+stored as evidence, uploaded, or sent to telemetry.
 
 ## Verification checklist
 
