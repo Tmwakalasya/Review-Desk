@@ -1,5 +1,5 @@
 //! Upgrading people's databases. The migration list is passed in, so these
-//! tests exercise the upgrade path before the first real migration exists.
+//! tests exercise the upgrade machinery independently of the real migrations.
 mod common;
 
 use common::Repository;
@@ -47,6 +47,7 @@ fn version_one(repo: &Repository, name: &str) -> std::path::PathBuf {
                 look_for: &[],
                 agent: None,
                 summary: None,
+                session: None,
             },
             &captured,
         )

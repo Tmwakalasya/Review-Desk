@@ -97,10 +97,55 @@ for just one agent. `--command /absolute/path/to/review-desk` embeds a specific
 CLI path. App-generated instructions contain local app and database paths; use
 the CLI with its default command for portable instructions in a shared project.
 Setup changes only `CLAUDE.md` and/or `AGENTS.md` by default.
+`--require-approval` adds the approval hooks described below to Claude Code's
+user settings.
 `--allow-claude` explicitly adds the `review-desk` permission to Claude Code's
 user settings; it requires the normal command on PATH. The app never changes
 those global permissions. An I/O failure between files can leave part of setup
 applied; the error says so, and rerunning safely completes the remaining files.
+
+### Require approval before Claude Code finishes
+
+New in 0.6.0 and optional. In setup, turn on **Require approval before Claude Code finishes**, or
+run `review-desk init --agent claude --require-approval`. This adds two hooks
+to Claude Code's user settings (`~/.claude/settings.json`), so they apply to
+every project:
+
+- **SessionStart** runs `review-desk hook session-start`, which exports the
+  session's ID as `REVIEW_DESK_SESSION`. `review-desk submit` records it on
+  each round.
+- **Stop** runs `review-desk hook stop`. While the latest round of an open
+  review was submitted by this session, the hook sends the session back when
+  it tries to finish: it is told to wait with `review-desk feedback ID --wait
+  90`, or to address the requested changes and submit again. Once the review
+  is approved or closed, it finishes normally.
+
+The hook asks the agent to keep going; it can't force it. If the agent stops
+anyway, for example because you told it to stop after submitting, Claude Code
+ends the turn after 9 consecutive Stop-hook blocks (its
+`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` setting raises that limit).
+
+Sessions that never submitted a review are never held, and a later session
+that submits the next round takes the review over. The hooks fail open: if
+the database can't be read, the session finishes. Press Esc in Claude Code to
+interrupt at any time; Claude Code doesn't run Stop hooks on an interrupt.
+While a review waits for you, the agent runs waits of up to 90 seconds; each
+wait checks the database every two seconds and returns as soon as you decide.
+Running setup again updates the hooks in place (for example after moving the
+app). To remove them, delete the two `review-desk ... hook` entries from the
+settings file. Not available on Windows yet.
+
+Other agents can record session ownership by setting `REVIEW_DESK_SESSION`
+before `review-desk submit`; automatic Stop-hook enforcement is Claude Code only.
+The gate checks submitted reviews, so it does not force an agent to submit work
+or prevent you from interrupting it. See the
+[Claude Code hook reference](https://code.claude.com/docs/en/hooks#stop).
+
+**Upgrading from 0.5.0:** the first database open upgrades it to schema v2 to
+record session ownership. Review Desk keeps a `reviews.db.v1.backup` alongside
+the database before upgrading; existing reviews, rounds, and comments are
+preserved. Older app/CLI versions cannot open a v2 database, so update both
+together. Project setup uses the CLI bundled inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
