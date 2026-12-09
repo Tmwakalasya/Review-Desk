@@ -628,6 +628,14 @@ fn show(args: &Args) -> Result<()> {
     if let Some(summary) = &info.summary {
         print!("Round {} summary\n{}\n", info.number, indent(summary));
     }
+    println!("Attention map (advisory)");
+    if round.attention.is_empty() {
+        println!("  No rule-based attention signals.");
+    } else {
+        for signal in &round.attention {
+            println!("  [{}] {} — {}", signal.code, signal.title, signal.detail);
+        }
+    }
     if !round.evidence.is_empty() {
         println!("Checks ({})", round.evidence.len());
         for evidence in &round.evidence {
