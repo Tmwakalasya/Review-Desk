@@ -180,7 +180,7 @@ fn isolated_command(repository: &Path, command: &[String]) -> crate::Result<Comm
     // permits only execution and repository reads/writes; network is denied
     // by the default and no source or telemetry path is provided.
     let profile = format!(
-        "(version 1) (deny default) (allow process-exec) (allow process-fork) (allow signal) (allow sysctl-read) (allow file-read* (subpath \"{}\")) (allow file-write* (subpath \"{}\")) (allow file-read* (subpath \"/usr\")) (allow file-read* (subpath \"/System\")) (allow file-read* (subpath \"/private/tmp\")) (allow file-read* (subpath \"/dev\")) (allow file-write* (literal \"/dev/null\"))",
+        "(version 1) (deny default) (allow process-exec) (allow process-fork) (allow signal) (allow sysctl-read) (allow file-read* (subpath \"{}\")) (allow file-write* (subpath \"{}\")) (allow file-read* (subpath \"/usr\")) (allow file-read* (subpath \"/System\")) (allow file-read* (subpath \"/dev\")) (allow file-write* (literal \"/dev/null\"))",
         repository.display(),
         repository.display()
     );

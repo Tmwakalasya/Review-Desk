@@ -5,7 +5,9 @@ use review_desk::metrics::RETENTION_DAYS;
 use review_desk::snapshot;
 use review_desk::store::{NewReview, Store, Verdict, now};
 use rusqlite::Connection;
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 
 fn setup() -> (Repository, Store) {
