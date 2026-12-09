@@ -9,9 +9,11 @@ import * as transforms from "../dist/transform.js";
 function controller(bridge) {
   const nodes = new Map();
   class Element {
-    children = []; value = ""; textContent = "";
+    children = []; value = ""; textContent = ""; listeners = {};
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
+    addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
+    dispatch(type, event = {}) { for (const listener of this.listeners[type] ?? []) listener(event); }
     setAttribute() {}
     focus() {}
     setSelectionRange() {}
@@ -25,11 +27,11 @@ function controller(bridge) {
   };
   const context = vm.createContext({ ...transforms, document, HTMLTextAreaElement: Element, HTMLInputElement: Element,
     window: { __TAURI__: { core: { invoke: bridge } } }, localStorage: { getItem() { return null; }, setItem() {} },
-    navigator: {}, setInterval() {}, console });
+    navigator: {}, performance: { now: () => Date.now() }, setInterval() {}, console });
   const source = fs.readFileSync(new URL("../dist/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/, "").replace(/^void refresh\(\);$/m, "");
-  vm.runInContext(source + "\nglobalThis.api = {state, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, renderDetails, visibleFiles};", context);
-  return { ...context.api, nodes };
+  vm.runInContext(source + "\nglobalThis.api = {state, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, renderDetails, visibleFiles, activate};", context);
+  return { ...context.api, nodes, Element };
 }
 function fixture(id = 1, number = 1) {
   const info = { number, id: number };
@@ -90,4 +92,16 @@ test("incremental file list exposes reverted paths absent from the full round", 
   c.renderDetails();
   const serialized = JSON.stringify(c.nodes.get("review-pane"));
   assert.ok(serialized.includes("reverted")); assert.equal(c.visibleFiles()[0].path, "reverted");
+});
+
+test("pointer activation works when WebView2 does not synthesize click until after pointerup", () => {
+  const c = controller(() => {});
+  const node = new c.Element();
+  let activations = 0;
+  c.activate(node, () => { activations += 1; });
+  node.dispatch("pointerup", { button: 0 });
+  node.dispatch("click");
+  assert.equal(activations, 1);
+  node.dispatch("pointerup", { button: 0 });
+  assert.equal(activations, 2);
 });

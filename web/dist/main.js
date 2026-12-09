@@ -12,6 +12,25 @@ const savedMode = localStorage.getItem("review-desk-diff-mode");
 const state = { reviews: [], earlierComments: [], onlySince: false, diffMode: savedMode === "side-by-side" ? "side-by-side" : "unified", loading: false, draft: { body: "" } };
 let readGeneration = 0;
 let writing = false;
+/**
+ * WebView2 can deliver a pointer activation without synthesizing the legacy
+ * click event when a scrollable button is rebuilt during interaction. Handle
+ * pointerup explicitly, while retaining click for keyboard activation.
+ */
+function activate(node, action) {
+    let pointerAt = -Infinity;
+    node.addEventListener("pointerup", event => {
+        if (typeof PointerEvent !== "undefined" && event instanceof PointerEvent && event.button !== 0)
+            return;
+        pointerAt = performance.now();
+        action();
+    });
+    node.addEventListener("click", () => {
+        if (performance.now() - pointerAt < 500)
+            return;
+        action();
+    });
+}
 function protectDraft() {
     saveDraft();
     if (writing || state.draft.body.length > 0) {
@@ -212,8 +231,8 @@ function renderDetails() {
         const button = withText("button", `file-button${file.path === state.selectedFile ? " selected" : ""}`, "");
         button.type = "button";
         button.setAttribute("aria-label", `${file.viewed ? "Viewed" : "Unviewed"} ${file.path}`);
-        button.onclick = () => { if (protectDraft())
-            return; state.selectedFile = file.path; state.draft = { body: "", path: file.path }; renderDetails(); renderDiff(); };
+        activate(button, () => { if (protectDraft())
+            return; state.selectedFile = file.path; state.draft = { body: "", path: file.path }; renderDetails(); renderDiff(); });
         button.append(withText("span", `view-dot${file.viewed ? " viewed" : ""}`, file.viewed ? "✓" : "•"), withText("span", "file-name", file.path), withText("span", "file-stat", file.change));
         files.append(button);
     }
@@ -328,10 +347,10 @@ function renderPatch(root, patch, comments) { const container = el("div", "patch
     node.type = "button";
     node.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`;
     node.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "), withText("code", "", row.text));
-    node.onclick = () => { if (state.onlySince && row.kind === "removed") {
+    activate(node, () => { if (state.onlySince && row.kind === "removed") {
         showError("Comments on earlier-round lines must be added in the full diff.");
         return;
-    } targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); };
+    } targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); });
     container.append(node);
     for (const comment of comments.filter(item => item.line === (row.kind === "removed" ? row.oldLine : row.newLine) && (item.side !== "old" || row.kind === "removed")))
         appendComment(container, comment, true);
@@ -349,10 +368,10 @@ function renderSideBySide(root, patch, comments) { const container = el("div", "
     container.append(pair);
 } root.append(container); }
 function renderSideCell(row, comments) { const cell = el("div", `side-cell${row ? ` ${row.kind}` : " placeholder"}`); if (!row || !commentable(row))
-    return cell; const button = withText("button", "side-line", ""); button.type = "button"; button.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`; button.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "), withText("code", "", row.text)); button.onclick = () => { if (state.onlySince && row.kind === "removed") {
+    return cell; const button = withText("button", "side-line", ""); button.type = "button"; button.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`; button.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "), withText("code", "", row.text)); activate(button, () => { if (state.onlySince && row.kind === "removed") {
     showError("Comments on earlier-round lines must be added in the full diff.");
     return;
-} targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); }; cell.append(button); for (const comment of comments.filter(item => item.line === (row.kind === "removed" ? row.oldLine : row.newLine) && item.side === (row.kind === "removed" ? "old" : "new")))
+} targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); }); cell.append(button); for (const comment of comments.filter(item => item.line === (row.kind === "removed" ? row.oldLine : row.newLine) && item.side === (row.kind === "removed" ? "old" : "new")))
     appendComment(cell, comment, true); return cell; }
 function appendComment(root, comment, allowDelete) { const card = el("article", "comment"); const label = el("div", "comment-label"); label.append(text(`${comment.path ?? "General"}${comment.line ? `:${comment.line} (${comment.side === "old" ? "base" : "current"})` : ""}`)); if (allowDelete && !state.round?.info.verdict) {
     const remove = withText("button", "comment-delete", "Delete");
