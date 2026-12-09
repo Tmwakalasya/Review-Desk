@@ -5,6 +5,7 @@ pub mod hook;
 pub mod init;
 pub mod interdiff;
 pub mod mcp;
+pub mod metrics;
 pub mod report;
 pub mod snapshot;
 pub mod store;
