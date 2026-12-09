@@ -4,17 +4,35 @@
 
 [![CI](https://github.com/Tmwakalasya/Review-Desk/actions/workflows/ci.yml/badge.svg)](https://github.com/Tmwakalasya/Review-Desk/actions/workflows/ci.yml)
 
-Review the work coding agents hand you, and send feedback back to them.
-**Website:** https://tmwakalasya.github.io/Review-Desk/ · Built by
-[Tuntufye Mwakalasya](https://github.com/Tmwakalasya)
+## Human approval for coding-agent work
+
+Review Desk is a local-first approval checkpoint between coding agents and
+your codebase. It captures the exact working-tree changes, lets a human review
+and annotate them, and sends structured feedback back to the agent.
+
+It is built for individuals and teams using coding agents who need a clear
+answer to: what changed, what evidence supports it, and who approved it?
+
+**Website:** https://tmwakalasya.github.io/Review-Desk/
+
+### Product status
+
+- **macOS:** v0.7.0 release candidate; signed and notarized release pending publication
+- **Windows:** development preview; not yet a supported release
+- **Core, CLI, local review loop, and MCP:** free and MIT-licensed
+- **Commercial direction:** evidence, enforcement, team workflows, hosting, and support
+
+Review Desk is being developed as product infrastructure for agent-assisted
+software teams, not as a hosted replacement for GitHub or your existing code
+review system.
 
 An agent finishes a task and submits it for review. You read the diff, comment
 on lines, and approve or request changes. The agent reads your feedback as
 Markdown, fixes it, and submits the next round. You then see only what changed
 since you last looked.
 
-There are three ways in, all on the same Rust core and database: native Mac and
-Windows desktop apps for reviewing, and the `review-desk` command that agents
+There are three ways in, all on the same Rust core and database: the native Mac
+app, a Windows development preview, and the `review-desk` command that agents
 use. Windows build and acceptance instructions are in
 [docs/windows.md](docs/windows.md).
 
@@ -33,6 +51,15 @@ use. Windows build and acceptance instructions are in
 
 When you're happy, commit and open the pull request as usual. Review Desk is the
 loop between you and the agent; the pull request is for your team.
+
+## Open core and commercial direction
+
+The core review loop remains free and MIT-licensed, including the Rust core,
+CLI, local desktop workflow, and MCP interface. Future commercial offerings
+are planned around the operational needs of teams: review evidence and audit
+records, enforcement controls, team workflows, hosted options, and support.
+
+Pricing and hosted services are not part of this release.
 
 ## Install
 
@@ -65,7 +92,7 @@ cargo install --path . --locked # optional: put review-desk on PATH
 
 ## Guided setup
 
-Version 0.4.0 includes a first-run welcome screen and a guided project setup.
+The v0.7.0 app includes a first-run welcome screen and a guided project setup.
 
 - **Try a sample review** walks through reading a diff, adding a comment,
   requesting changes, comparing a simulated second round, and approving it.
@@ -112,7 +139,7 @@ applied; the error says so, and rerunning safely completes the remaining files.
 
 ### Require approval before Claude Code finishes
 
-New in 0.6.0 and optional. In setup, turn on **Require approval before Claude Code finishes**, or
+Optional approval hooks. In setup, turn on **Require approval before Claude Code finishes**, or
 run `review-desk init --agent claude --require-approval`. This adds two hooks
 to Claude Code's user settings (`~/.claude/settings.json`), so they apply to
 every project:
@@ -179,20 +206,6 @@ the CLI bundled inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
-
-### Optional isolated runner
-
-Review Desk can run a reviewer-selected fixture after an interactive consent
-prompt:
-
-    review-desk run --repo PATH --timeout-ms 60000 --max-log-bytes 65536 -- COMMAND [ARGS...]
-
-On macOS this uses `sandbox-exec` with network access denied and file access
-limited to the selected repository. It is best-effort isolation, not a claim
-of tamper-proofing or a defense against the local user, a compromised OS, or a
-sandbox escape. It fails closed on unsupported platforms, times out, bounds
-each output stream, and never creates evidence, verdicts, telemetry, or
-uploads.
 For a fresh local trial without touching your regular reviews:
 
 ```sh
@@ -271,7 +284,6 @@ review-desk feedback 1 --wait 90           # exit 4 = still waiting: run again
 # You:
 review-desk list
 review-desk show 1 --diff
-review-desk export 1 --output /tmp/review-1.json
 review-desk comment 1 --file src/drafts.ts --line 42 "Clear the draft after sending"
 review-desk request-changes 1 "Also add a test for two rooms"
 
@@ -329,8 +341,7 @@ Base versions are read through one `git cat-file --batch` (plus one
 starts the same handful of Git processes however many files changed.
 
 Review capture only reads the repository. Review Desk never commits, stages,
-or resets, and capture never runs project code; the optional runner is a separate,
-explicitly consented feature described above. Capture disables Git's external diff, textconv, and fsmonitor
+resets, or runs project code, and it disables Git's external diff, textconv, and fsmonitor
 helpers. Pause agents while submitting: added and removed files and a moving HEAD
 are detected, but content-only edits during a capture can still race.
 
