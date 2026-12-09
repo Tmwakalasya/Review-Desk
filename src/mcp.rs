@@ -152,6 +152,7 @@ impl Server {
         }
         let started = Instant::now();
         let deadline = started + self.config.timeout;
+        let is_write = completed_write(&request.params);
         let result = match request.method.as_str() {
             "initialize" => Ok(initialize_result()),
             "tools/list" => Ok(json!({ "tools": tool_definitions() })),
@@ -160,12 +161,22 @@ impl Server {
             _ => Err((-32601, format!("Unknown MCP method {:?}", request.method))),
         };
         if started.elapsed() > self.config.timeout {
-            if request.method == "tools/call" {
+            if request.method == "tools/call" && !is_write {
                 return json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": tool_error("MCP request exceeded its timeout")
                 });
+            }
+            // A SQLite write may finish just after the deadline. Its result
+            // is authoritative; returning timeout here would invite a retry
+            // that appears duplicated even though the idempotency key is
+            // valid only for this server process.
+            if request.method == "tools/call" {
+                return match result {
+                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    Err((code, message)) => rpc_error(id, code, &message),
+                };
             }
             return rpc_error(id, -32000, "MCP request exceeded its timeout");
         }
@@ -218,6 +229,7 @@ impl Server {
                 "Nothing to review: the working tree is clean.".into(),
             ));
         }
+        let snapshot_digest = captured.digest().map_err(internal)?;
         let mut store = Store::open(&self.config.database).map_err(internal)?;
         let id = store
             .create_review(
@@ -232,11 +244,10 @@ impl Server {
                 &captured,
             )
             .map_err(internal)?;
-        check_deadline(deadline)?;
         let output = json!({
             "review_id": id,
             "round": 1,
-            "snapshot_digest": captured.digest().map_err(internal)?,
+            "snapshot_digest": snapshot_digest,
             "status": "needs_review"
         });
         self.remember(key, fingerprint, output.clone())?;
@@ -314,6 +325,7 @@ impl Server {
                 "Nothing to resubmit: the working tree is clean.".into(),
             ));
         }
+        let snapshot_digest = captured.digest().map_err(internal)?;
         let round = store
             .add_round_if_latest(
                 args.review_id,
@@ -323,11 +335,10 @@ impl Server {
                 &captured,
             )
             .map_err(internal)?;
-        check_deadline(deadline)?;
         let output = json!({
             "review_id": args.review_id,
             "round": round,
-            "snapshot_digest": captured.digest().map_err(internal)?,
+            "snapshot_digest": snapshot_digest,
             "status": "needs_review"
         });
         self.remember(key, fingerprint, output.clone())?;
@@ -513,4 +524,14 @@ fn check_deadline(deadline: Instant) -> std::result::Result<(), (i64, String)> {
     } else {
         Ok(())
     }
+}
+
+fn completed_write(params: &Option<Value>) -> bool {
+    matches!(
+        params
+            .as_ref()
+            .and_then(|params| params.get("name"))
+            .and_then(Value::as_str),
+        Some("review.submit" | "review.resubmit")
+    )
 }
