@@ -185,7 +185,7 @@ fn run() -> Result<u8> {
         }
         Ok(0)
     })();
-    if result.is_err() {
+    if result.is_err() && command != "run" {
         record_metric_failure_best_effort();
     }
     result

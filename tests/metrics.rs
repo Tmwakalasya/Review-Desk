@@ -5,6 +5,7 @@ use review_desk::metrics::RETENTION_DAYS;
 use review_desk::snapshot;
 use review_desk::store::{NewReview, Store, Verdict, now};
 use rusqlite::Connection;
+use std::process::Command;
 
 fn setup() -> (Repository, Store) {
     let repo = Repository::new();
@@ -107,4 +108,34 @@ fn status_prunes_old_events_without_recording_a_new_event() {
     drop(conn);
 
     assert_eq!(store.metrics_status().unwrap().event_count, 2);
+}
+
+#[test]
+fn runner_failures_do_not_record_metrics() {
+    let repo = Repository::new();
+    let path = repo.0.join("metrics.db");
+    let mut store = Store::open(&path).unwrap();
+    store.enable_metrics().unwrap();
+    let before = store.metrics_status().unwrap().event_count;
+    drop(store);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args([
+            "run",
+            "--repo",
+            repo.0.to_str().unwrap(),
+            "--timeout-ms",
+            "1000",
+            "--max-log-bytes",
+            "128",
+            "--",
+            "/bin/false",
+        ])
+        .env("REVIEW_DESK_DB", &path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.metrics_status().unwrap().event_count, before);
 }
