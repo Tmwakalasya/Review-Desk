@@ -3,7 +3,9 @@ use review_desk::store::{
 };
 use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
 use std::env;
-use std::fs::{self, OpenOptions};
+#[cfg(unix)]
+use std::fs;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -42,8 +44,6 @@ For local metrics (off by default)
 
 Data lifecycle (reviewer-only)
   export ID [--output FILE]    Export one review as versioned JSON
-  delete ID --confirm          Permanently delete one review and verify it
-  delete --all --confirm       Permanently delete all reviews and verify them
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
@@ -170,7 +170,6 @@ fn run() -> Result<u8> {
             "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
             "close" => close(&Args::parse(rest, &[], &[])?)?,
             "export" => export_review(&Args::parse(rest, &["--output", "-o"], &[])?)?,
-            "delete" => delete_reviews(&Args::parse(rest, &[], &["--all", "--confirm"])?)?,
             "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
             other => {
                 return Err(format!(
@@ -864,40 +863,6 @@ fn export_review(args: &Args) -> Result<()> {
     } else {
         println!("{json}");
     }
-    Ok(())
-}
-
-fn delete_reviews(args: &Args) -> Result<()> {
-    if !args.has("--confirm") {
-        return Err(
-            "Deletion is permanent. Choose an explicit scope and pass --confirm: delete ID --confirm or delete --all --confirm."
-                .into(),
-        );
-    }
-    let all = args.has("--all");
-    if all && !args.positional.is_empty() {
-        return Err("Choose either a review ID or --all, not both.".into());
-    }
-    let mut store = Store::open_default()?;
-    let verification = if all {
-        store.delete_all_reviews()?
-    } else {
-        let id = args.id_only("delete ID --confirm")?;
-        store.delete_review(id)?
-    };
-    println!(
-        "Deleted {} review{} ({} rounds, {} files, {} comments, {} evidence). Post-delete verification: all data in the selected scope is absent.",
-        verification.deleted_reviews,
-        if verification.deleted_reviews == 1 {
-            ""
-        } else {
-            "s"
-        },
-        verification.deleted_rounds,
-        verification.deleted_files,
-        verification.deleted_comments,
-        verification.deleted_evidence
-    );
     Ok(())
 }
 
