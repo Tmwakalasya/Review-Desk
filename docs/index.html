@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Review Desk · Code review for your coding agents</title>
-  <meta name="description" content="A local-first Mac app, Windows preview, and command-line tool for reviewing the work coding agents hand you. The agent submits, you comment and approve or send it back, and it fixes what you flagged until it's right.">
+  <meta name="description" content="Review Desk is a local-first Mac app, Windows preview, and command-line tool for reviewing coding-agent work before you approve it. See the exact changes, give feedback, and approve the revision you trust.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Review Desk">
   <meta property="og:description" content="Code review for your coding agents. They submit their work, you comment and approve or send it back, and they fix it until it's right.">
@@ -13,7 +13,6 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="author" content="Tuntufye Mwakalasya">
   <meta name="theme-color" content="#FBFAF8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#121116" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/png" href="assets/icon-64.png">
@@ -40,13 +39,13 @@
     <section class="hero">
       <div class="wrap hero-copy">
         <p class="pill"><span class="pill-dot" aria-hidden="true"></span>Mac v0.6.0 · signed and notarized · MIT licensed</p>
-        <h1>Code review for your&nbsp;coding&nbsp;agents.</h1>
-        <p class="lede">When Claude Code, Codex, or any other agent finishes a task, it submits the work for review instead of just saying it's done. You comment on lines, then approve it or send it back. The agent fixes what you flagged and resubmits, and you see only what changed since your last look.</p>
+        <h1>Review the work your agents hand you.</h1>
+        <p class="lede">Review Desk is a local-first review desk for coding-agent work. When Claude Code, Codex, or another agent finishes a task, it submits the exact working-tree changes. You comment on lines, request fixes, and approve the revision you trust—before anything leaves your machine.</p>
         <div class="actions">
           <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac <span class="arrow" aria-hidden="true">→</span></a>
           <a class="button" href="https://github.com/Tmwakalasya/Review-Desk">View on GitHub</a>
         </div>
-        <p class="fine">macOS 15 or later on Apple silicon. Signed and notarized. Reads your repository and never changes it.</p>
+        <p class="fine">macOS 15 or later on Apple silicon. Signed and notarized. Start with a sample review, then connect your own project.</p>
         <p class="fine">Windows is in preview: Tauri and unsigned x64 installer builds are available for development validation only. Windows 11 ARM64 acceptance and signing are not complete.</p>
       </div>
       <div class="hero-stage">
@@ -66,8 +65,9 @@
 
     <section class="section why">
       <div class="wrap">
-        <p class="eyebrow">Why not a pull request?</p>
+        <p class="eyebrow">For developers using coding agents</p>
         <h2>Review before anything leaves your machine.</h2>
+        <p class="section-lede">Built for individual developers and small engineering leads who want a human checkpoint between an agent's “done” and the next commit or pull request.</p>
         <div class="cards three">
           <div class="card">
             <h3>Nothing is pushed</h3>
@@ -82,7 +82,7 @@
             <p>Rounds are compared with each other, with no force-push noise. Your earlier comments sit next to the lines they were about.</p>
           </div>
         </div>
-        <p class="aside">When you're happy, commit and open the pull request as usual. Review Desk is the loop between you and the agent; the pull request is for your team.</p>
+        <p class="aside">When you're happy, commit and open the pull request as usual. Review Desk is the local approval checkpoint between you and the agent; the pull request is for your team.</p>
       </div>
     </section>
 
@@ -296,23 +296,40 @@ you started from. Later rounds reuse the first round's base.</pre>
       </div>
     </section>
 
+
+    <section class="section trust">
+      <div class="wrap">
+        <p class="eyebrow">Trust and boundaries</p>
+        <h2 class="wide">A human checkpoint with local evidence.</h2>
+        <div class="cards three">
+          <div class="card"><h3>Local and read-only</h3><p>Review Desk reads the repository and records the exact local revision, diff, comments and review rounds. Capture does not commit, stage, reset or run project code. The optional runner is separate and requires explicit human consent.</p></div>
+          <div class="card"><h3>Approval stays human</h3><p>Agents can submit work and read feedback. Approval is a reviewer action in the local app or CLI, not an agent-facing operation.</p></div>
+          <div class="card"><h3>Privacy by default</h3><p>Reviews stay in a local SQLite database. Opt-in metrics contain metadata only—not source, diffs, comments, filenames, repository names or secrets. There is no hosted review service in this release. See <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/privacy.md">privacy</a>, <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/SECURITY.md">security</a>, and <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/support.md">support</a>.</p></div>
+        </div>
+        <p class="aside">The database location and uninstall guidance are documented in <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/privacy.md#uninstall-and-deletion">Privacy and local data</a>.</p>
+        <div class="plan-note"><h3>Free and open source today</h3><p>The core, CLI, local review loop and MCP are free under the MIT license. Paid offerings are planned around evidence, enforcement, team, hosting and support; no pricing is published yet.</p></div>
+      </div>
+    </section>
+
     <section id="install" class="section tinted">
       <div class="wrap split install">
         <div class="copy">
           <p class="eyebrow">Install</p>
           <h2>Download it, or build it.</h2>
-          <p>Review Desk v0.6.0 needs macOS 15 or later on an Apple silicon Mac. The download is signed with Developer ID and notarized by Apple, and includes the <code>review-desk</code> command.</p>
+          <p>Review Desk v0.7.0 supports macOS 15 or later on Apple silicon. The download is signed with Developer ID and notarized by Apple, and includes the <code>review-desk</code> command.</p>
           <p>Windows support is a development preview built with Tauri. CI validates the Rust and Tauri builds and an unsigned x64 installer artifact, but there is no supported Windows release yet; ARM64 installed-app acceptance, signing, and updates remain outstanding.</p>
           <p>Version 0.7.0 includes MCP, check evidence, privacy-safe metrics, an advisory risk map, and an optional consented isolated runner. The Claude Code approval hook remains available: it asks a session to keep working while its submitted review is open, and lets you interrupt it at any time.</p>
           <div class="actions left">
             <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac <span class="arrow" aria-hidden="true">→</span></a>
           </div>
           <ol class="install-steps">
-            <li>Unzip it, move <strong>Review Desk.app</strong> to Applications, and open it.</li>
-            <li>Choose <strong>Try a sample review</strong> to practice on a sample project. No agent or account needed.</li>
-            <li>Choose <strong>Set up my project</strong>, then give your agent a task. Its work appears in your inbox.</li>
+            <li>Download the Mac release, unzip it, move <strong>Review Desk.app</strong> to Applications, and open it.</li>
+            <li>Choose <strong>Try a sample review</strong> to see the local review loop. No agent or account needed.</li>
+            <li>Choose <strong>Set up my project</strong> and connect Claude Code, Codex, or another shell-capable agent.</li>
+            <li>Give the agent a task, then have it submit your first review to the inbox.</li>
           </ol>
           <p class="fine">To get an alert when an agent submits, turn on notifications in <strong>Review Desk → Settings</strong>.</p>
+          <p class="platform-note"><strong>Windows support is coming soon.</strong> The Windows preview is not shipped yet.</p>
         </div>
         <figure class="shot crop">
           <picture>
@@ -340,9 +357,12 @@ you started from. Later rounds reuse the first round's base.</pre>
   <footer class="footer">
     <div class="wrap footer-inner">
       <span class="brand small"><img src="assets/icon-64.png" alt="" width="20" height="20">Review Desk</span>
-      <span>Built by <a class="author" href="https://github.com/Tmwakalasya">Tuntufye Mwakalasya</a> with Rust and SwiftUI</span>
+      <span>Local-first review infrastructure for coding-agent workflows</span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/releases">Releases</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/LICENSE">MIT License</a></span>
+      <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/support.md">Support</a></span>
+      <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/privacy.md">Privacy</a></span>
+      <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/SECURITY.md">Security</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk">GitHub</a></span>
     </div>
   </footer>
