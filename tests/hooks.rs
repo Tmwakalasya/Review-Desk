@@ -140,6 +140,11 @@ fn a_session_is_held_until_the_review_it_submitted_is_approved() {
     assert!(desk.stop("session-a").unwrap().contains("round 2"));
     desk.run(&["approve", "1", "--round", "2"], None);
     assert_eq!(desk.stop("session-a"), None);
+
+    // Approval is tied to the captured snapshot: later working-tree changes
+    // make the stop hook hold the session again until a fresh round is read.
+    desk.repo.write("app.txt", "four\n");
+    assert!(desk.stop("session-a").unwrap().contains("round 2"));
 }
 
 #[test]
@@ -528,7 +533,10 @@ fn version_one_databases_are_upgraded_and_then_record_sessions() {
         },
     )
     .unwrap();
-    let original = serde_json::to_value(old.round(1, None).unwrap()).unwrap();
+    let mut original = serde_json::to_value(old.round(1, None).unwrap()).unwrap();
+    // The upgraded database is read after the repository has moved to the
+    // next round, so the live working-tree identity is expected to differ.
+    original["current_snapshot_digest"] = serde_json::Value::Null;
     drop(old);
     let version = |db: &Path| -> i64 {
         rusqlite::Connection::open(db)
@@ -538,19 +546,16 @@ fn version_one_databases_are_upgraded_and_then_record_sessions() {
     };
     assert_eq!(version(&desk.db), 1);
     desk.resubmit("1", "three\n", Some("session-a"));
-    assert_eq!(version(&desk.db), 2);
-    assert_eq!(review_desk::store::SCHEMA_VERSION, 2);
+    assert_eq!(version(&desk.db), review_desk::store::SCHEMA_VERSION);
     assert!(desk.stop("session-a").is_some());
     let upgraded = Store::open(&desk.db).unwrap();
-    assert_eq!(
-        serde_json::to_value(upgraded.round(1, Some(1)).unwrap()).unwrap(),
-        original
-    );
+    let mut upgraded_round = serde_json::to_value(upgraded.round(1, Some(1)).unwrap()).unwrap();
+    upgraded_round["current_snapshot_digest"] = serde_json::Value::Null;
+    assert_eq!(upgraded_round, original);
     let backup = desk.db.with_file_name("reviews.db.v1.backup");
     assert_eq!(version(&backup), 1);
     let backup = Store::open_with(&backup, &[]).unwrap();
-    assert_eq!(
-        serde_json::to_value(backup.round(1, None).unwrap()).unwrap(),
-        original
-    );
+    let mut backup_round = serde_json::to_value(backup.round(1, None).unwrap()).unwrap();
+    backup_round["current_snapshot_digest"] = serde_json::Value::Null;
+    assert_eq!(backup_round, original);
 }

@@ -65,6 +65,11 @@ pub struct Setup {
     #[serde(default)]
     pub require_approval: bool,
     pub database: Option<String>,
+    /// Install or remove the agent-facing MCP configuration.
+    #[serde(default)]
+    pub mcp: bool,
+    #[serde(default)]
+    pub remove_mcp: bool,
 }
 
 /// Claude Code's user settings: `$CLAUDE_CONFIG_DIR/settings.json`, else
@@ -100,6 +105,49 @@ impl Agent {
 /// Inspect everything before writing. The app shows these exact contents.
 pub fn preview(path: &Path, agent: Agent, command: &str, allow_claude: bool) -> Result<Setup> {
     preview_for_database(path, agent, command, allow_claude, None)
+}
+
+/// Preview the project instructions and, when requested, the exact MCP files
+/// owned by Review Desk. MCP setup is opt-in so existing init callers keep the
+/// v0.6.0 behavior.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_with_mcp(
+    path: &Path,
+    agent: Agent,
+    command: &str,
+    allow_claude: bool,
+    require_approval: bool,
+    database: Option<&str>,
+    mcp: bool,
+    remove_mcp: bool,
+) -> Result<Setup> {
+    let mut setup = preview_with_hooks(
+        path,
+        agent,
+        command,
+        allow_claude,
+        require_approval,
+        database,
+    )?;
+    setup.mcp = mcp;
+    setup.remove_mcp = remove_mcp;
+    if mcp || remove_mcp {
+        let root = Path::new(&setup.repo_root);
+        let files = mcp_files(root, agent, command, database, remove_mcp)?;
+        for (file, outcome) in files {
+            if outcome.action == Action::Skipped {
+                return Err(format!("{}: {}", file.display(), outcome.detail).into());
+            }
+            setup.steps.push(Step {
+                path: file.to_str().ok_or("Setup path is not UTF-8")?.to_owned(),
+                before: read(&file)?,
+                after: outcome.text,
+                action: outcome.action,
+                detail: outcome.detail,
+            });
+        }
+    }
+    Ok(setup)
 }
 
 /// App-generated commands name the same inbox as the app, even with --db or
@@ -217,7 +265,216 @@ pub fn preview_with_hooks(
         allow_claude,
         require_approval,
         database: database.map(str::to_owned),
+        mcp: false,
+        remove_mcp: false,
     })
+}
+
+const MCP_START: &str = "# review-desk: MCP configuration";
+const MCP_END: &str = "# /review-desk MCP configuration";
+
+fn mcp_files(
+    root: &Path,
+    agent: Agent,
+    command: &str,
+    database: Option<&str>,
+    remove: bool,
+) -> Result<Vec<(PathBuf, Outcome)>> {
+    let mut files = Vec::new();
+    if matches!(agent, Agent::Claude | Agent::Both) {
+        let path = root.join(".mcp.json");
+        files.push((
+            path.clone(),
+            claude_mcp_update(&path, root, command, database, remove)?,
+        ));
+    }
+    if matches!(agent, Agent::Codex | Agent::Both) {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set; cannot locate Codex config")?;
+        let path = PathBuf::from(home).join(".codex/config.toml");
+        files.push((
+            path.clone(),
+            codex_mcp_update(&path, root, command, database, remove)?,
+        ));
+    }
+    Ok(files)
+}
+
+fn mcp_args(root: &Path, command: &str, database: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "mcp".to_owned(),
+        "--repo-root".to_owned(),
+        root.display().to_string(),
+    ];
+    if let Some(database) = database {
+        args.extend(["--db".to_owned(), database.to_owned()]);
+    }
+    if command == "review-desk" {
+        args.insert(0, command.to_owned());
+    }
+    args
+}
+
+fn mcp_command_args(root: &Path, command: &str, database: Option<&str>) -> (String, Vec<String>) {
+    if command == "review-desk" {
+        (
+            command.to_owned(),
+            mcp_args(root, command, database)
+                .into_iter()
+                .skip(1)
+                .collect(),
+        )
+    } else {
+        (command.to_owned(), mcp_args(root, command, database))
+    }
+}
+
+fn claude_mcp_update(
+    path: &Path,
+    root: &Path,
+    command: &str,
+    database: Option<&str>,
+    remove: bool,
+) -> Result<Outcome> {
+    let original = read(path)?.unwrap_or_default();
+    let mut value = if original.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str::<Value>(&original)
+            .map_err(|error| format!("{} is not valid JSON ({error})", path.display()))?
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
+    let (program, args) = mcp_command_args(root, command, database);
+    let expected = serde_json::json!({"command": program, "args": args});
+    let existing = object
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .and_then(|servers| servers.get("review-desk"))
+        .cloned();
+    if let Some(existing) = existing.as_ref() {
+        let matches_expected = &expected == existing;
+        if !matches_expected {
+            return Ok(Outcome::new(
+                Action::Skipped,
+                if remove {
+                    "existing Claude Code review-desk MCP entry is not the Review Desk setup; left unchanged"
+                } else {
+                    "existing Claude Code review-desk MCP entry is not owned by Review Desk; update it manually"
+                },
+                None,
+            ));
+        }
+    }
+    if remove {
+        if let Some(servers) = object.get_mut("mcpServers").and_then(Value::as_object_mut) {
+            servers.remove("review-desk");
+            if servers.is_empty() {
+                object.remove("mcpServers");
+            }
+        }
+    } else {
+        let servers = object
+            .entry("mcpServers")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or("mcpServers must be an object")?;
+        servers.insert("review-desk".to_owned(), expected);
+    }
+    if original.trim().is_empty() && remove {
+        return Ok(Outcome::new(
+            Action::Unchanged,
+            "no Review Desk MCP configuration",
+            None,
+        ));
+    }
+    let object_empty = object.is_empty();
+    let no_servers = value.get("mcpServers").is_none();
+    let mut text = serde_json::to_string_pretty(&value)?;
+    text.push('\n');
+    if text == original {
+        return Ok(Outcome::new(
+            Action::Unchanged,
+            if remove {
+                "Review Desk MCP configuration is absent"
+            } else {
+                "Claude Code MCP is configured"
+            },
+            None,
+        ));
+    }
+    if remove && no_servers && object_empty {
+        return Ok(Outcome::new(
+            Action::Updated,
+            "removed Review Desk MCP configuration",
+            None,
+        ));
+    }
+    Ok(Outcome::new(
+        if path.exists() {
+            Action::Updated
+        } else {
+            Action::Created
+        },
+        if remove {
+            "removed Review Desk MCP configuration"
+        } else {
+            "configured Claude Code MCP"
+        },
+        Some(text),
+    ))
+}
+
+fn codex_mcp_update(
+    path: &Path,
+    root: &Path,
+    command: &str,
+    database: Option<&str>,
+    remove: bool,
+) -> Result<Outcome> {
+    let original = read(path)?.unwrap_or_default();
+    let start = original.find(MCP_START);
+    let end = original.find(MCP_END).map(|i| i + MCP_END.len());
+    if start.is_some() != end.is_some() {
+        return Ok(Outcome::new(
+            Action::Skipped,
+            "has an incomplete Review Desk MCP block; repair it before setup",
+            None,
+        ));
+    }
+    let mut kept = match (start, end) {
+        (Some(s), Some(e)) => format!("{}{}", &original[..s], &original[e..]),
+        _ => original.clone(),
+    };
+    if remove {
+        return Ok(if kept == original {
+            Outcome::new(Action::Unchanged, "no Review Desk MCP configuration", None)
+        } else {
+            Outcome::new(
+                Action::Updated,
+                "removed Review Desk MCP configuration",
+                Some(kept),
+            )
+        });
+    }
+    let (program, args) = mcp_command_args(root, command, database);
+    let block = format!(
+        "{MCP_START}\n[mcp_servers.review-desk]\ncommand = {:?}\nargs = {:?}\n{MCP_END}\n",
+        program, args
+    );
+    if !kept.is_empty() && !kept.ends_with('\n') {
+        kept.push('\n');
+    }
+    kept.push_str(&block);
+    Ok(Outcome::new(
+        if path.exists() {
+            Action::Updated
+        } else {
+            Action::Created
+        },
+        "configured Codex MCP",
+        Some(kept),
+    ))
 }
 
 /// The Claude Code hook commands for `command`. A database setup names (the
@@ -277,13 +534,15 @@ fn setup_command(command: &str, database: Option<&str>) -> String {
 /// Refuse a stale preview before touching any file. Each replacement is atomic;
 /// an I/O failure between files is reported, and rerunning setup resumes safely.
 pub fn apply(expected: &Setup) -> Result<Setup> {
-    let current = preview_with_hooks(
+    let current = preview_with_mcp(
         Path::new(&expected.repo_root),
         expected.agent,
         &expected.command,
         expected.allow_claude,
         expected.require_approval,
         expected.database.as_deref(),
+        expected.mcp,
+        expected.remove_mcp,
     )?;
     if &current != expected {
         return Err("Project setup changed since the preview. Preview the changes again.".into());

@@ -97,6 +97,12 @@ for just one agent. `--command /absolute/path/to/review-desk` embeds a specific
 CLI path. App-generated instructions contain local app and database paths; use
 the CLI with its default command for portable instructions in a shared project.
 Setup changes only `CLAUDE.md` and/or `AGENTS.md` by default.
+Pass `--mcp` to preview and install the agent connection as well: Claude Code
+uses the project `.mcp.json`, while Codex uses the Review Desk block in
+`~/.codex/config.toml`. Both entries include the exact CLI command and an
+explicit repository allowlist. Run `--remove-mcp` to remove only Review Desk's
+entry/block while preserving unrelated settings; preview it first with
+`--preview --json`.
 `--require-approval` adds the approval hooks described below to Claude Code's
 user settings.
 `--allow-claude` explicitly adds the `review-desk` permission to Claude Code's
@@ -141,11 +147,35 @@ The gate checks submitted reviews, so it does not force an agent to submit work
 or prevent you from interrupting it. See the
 [Claude Code hook reference](https://code.claude.com/docs/en/hooks#stop).
 
-**Upgrading from 0.5.0:** the first database open upgrades it to schema v2 to
-record session ownership. Review Desk keeps a `reviews.db.v1.backup` alongside
-the database before upgrading; existing reviews, rounds, and comments are
-preserved. Older app/CLI versions cannot open a v2 database, so update both
-together. Project setup uses the CLI bundled inside the app.
+### MCP stdio server
+
+The agent-facing MCP server exposes `review.submit`, `review.status`,
+`review.feedback`, `review.resubmit`, and `review.evidence`. It never exposes approval, verdict, or
+audit-history mutation tools. Start it with an explicit repository allowlist:
+
+```sh
+review-desk mcp --repo-root /absolute/path/to/repository
+```
+
+Multiple `--repo-root` values are allowed. The server rejects repositories
+outside that list, rejects unknown tool arguments, limits each JSON-RPC message
+to 1 MiB, and applies a 30-second request deadline (override with
+`--timeout-ms`). Write tools require an idempotency key; resubmission also
+requires the expected current round, so a delayed agent write is rejected
+after another round arrives. Setup/onboarding that generates exact Claude Code
+and Codex MCP configuration is tracked separately in RD-N06.
+
+`review.evidence` records the snapshot digest, provider, check, result, start and
+finish times, provenance, and optional run ID. Agent-reported evidence is always
+shown as unverified; evidence from an earlier round is shown as stale after a
+resubmission. The Mac app and `review-desk show` display these records.
+
+**Upgrading from 0.5.0:** the first database open upgrades it to schema v4 to
+record session ownership, snapshot digests, and check evidence. Review Desk
+keeps a versioned backup alongside the database before upgrading; existing
+reviews, rounds, comments, and captured files are preserved. Older app/CLI
+versions cannot open a v4 database, so update both together. Project setup uses
+the CLI bundled inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
@@ -351,7 +381,8 @@ working copy, still available as `review-desk report <repository>`.
 - The macOS and Windows apps support unified and side-by-side diff views.
 - The published macOS download is signed and notarized; Windows installer
   artifacts remain unsigned.
-- No MCP server yet; agents use the CLI.
+- MCP stdio server is available for agent submission, status, feedback, and
+  resubmission; setup/onboarding is tracked separately.
 - Review Desk does not run your project's tests or record their results.
 - Up to 300 files per round; Git output is capped at 8 MiB per command.
 - Comparing rounds assumes a shared base; if `--base` moves, `interdiff` says so.

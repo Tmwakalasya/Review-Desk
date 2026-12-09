@@ -20,6 +20,7 @@ fn round(repo: &Repository, base: &str, number: i64) -> Round {
             verdict_at: None,
             submitted_at: 0,
             file_count: snapshot.files.len() as i64,
+            snapshot_digest: None,
         },
         files: snapshot
             .files
@@ -30,6 +31,8 @@ fn round(repo: &Repository, base: &str, number: i64) -> Round {
             })
             .collect(),
         comments: vec![],
+        evidence: vec![],
+        current_snapshot_digest: None,
     }
 }
 

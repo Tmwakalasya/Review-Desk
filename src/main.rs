@@ -1,7 +1,7 @@
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
-use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, report, snapshot};
+use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -35,12 +35,15 @@ For reviewers
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
-       [--command PATH] [--allow-claude] [--require-approval]
+       [--command PATH] [--allow-claude] [--require-approval] [--mcp]
+       [--remove-mcp]
                                Set up agent instructions (permissions are opt-in).
                                --require-approval adds Claude Code hooks that keep
                                a session from finishing until its review is approved
   hook session-start | hook stop [--db PATH]
                                Run by those Claude Code hooks (reads stdin)
+  mcp --repo-root PATH [--repo-root PATH] [--db PATH] [--timeout-ms N]
+                               Run the agent-only MCP stdio server
   report REPO [--output FILE]  Write a standalone HTML page of a working copy
   db                           Print the database path
 
@@ -112,9 +115,16 @@ fn run() -> Result<u8> {
                 "--json",
                 "--allow-claude",
                 "--require-approval",
+                "--mcp",
+                "--remove-mcp",
             ],
         )?)?,
         "hook" => run_hook(rest)?,
+        "mcp" => run_mcp(&Args::parse(
+            rest,
+            &["--repo-root", "--db", "--timeout-ms"],
+            &[],
+        )?)?,
         "db" => println!("{}", default_path()?.display()),
         "submit" => submit(&Args::parse(
             rest,
@@ -406,6 +416,39 @@ fn run_hook(rest: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn run_mcp(args: &Args) -> Result<()> {
+    if !args.positional.is_empty() {
+        return Err("Usage: review-desk mcp --repo-root PATH [--repo-root PATH] [--db PATH] [--timeout-ms N]".into());
+    }
+    let roots = args
+        .many("--repo-root")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let database = args
+        .one("--db")?
+        .map(PathBuf::from)
+        .unwrap_or(review_desk::store::default_path()?);
+    let timeout = args
+        .one("--timeout-ms")?
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map(Duration::from_millis)
+                .map_err(|_| String::from("--timeout-ms expects a non-negative integer"))
+        })
+        .transpose()?
+        .unwrap_or_else(mcp::Server::default_timeout);
+    let mut server = mcp::Server::new(mcp::Config {
+        database,
+        allowed_roots: roots,
+        timeout,
+    })?;
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    server.serve(stdin.lock(), stdout.lock())
+}
+
 /// How the blocked agent should run review-desk: the executable this hook ran
 /// as, and the database only when setup named one with `--db`. An inherited
 /// `REVIEW_DESK_DB` already reaches the agent's shell, and repeating it would
@@ -530,6 +573,23 @@ fn show(args: &Args) -> Result<()> {
     }
     if let Some(summary) = &info.summary {
         print!("Round {} summary\n{}\n", info.number, indent(summary));
+    }
+    if !round.evidence.is_empty() {
+        println!("Checks ({})", round.evidence.len());
+        for evidence in &round.evidence {
+            println!(
+                "  {} · {} · {} · {}{}",
+                evidence.check_name,
+                evidence.provider,
+                evidence.result,
+                if evidence.verified {
+                    "verified"
+                } else {
+                    "agent reported / unverified"
+                },
+                if evidence.stale { " · stale" } else { "" }
+            );
+        }
     }
     println!("Files ({})", round.files.len());
     let width = round
@@ -743,15 +803,18 @@ fn write_report(args: &Args) -> Result<()> {
 
 fn setup(args: &Args) -> Result<()> {
     if !args.positional.is_empty() {
-        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json] [--allow-claude] [--require-approval]".into());
+        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json] [--allow-claude] [--require-approval] [--mcp] [--remove-mcp]".into());
     }
-    let plan = review_desk::init::preview_with_hooks(
+    let mcp = args.has("--mcp") || args.has("--remove-mcp");
+    let plan = review_desk::init::preview_with_mcp(
         Path::new(args.one("--repo")?.unwrap_or(".")),
         review_desk::init::Agent::parse(args.one("--agent")?.unwrap_or("both"))?,
         args.one("--command")?.unwrap_or("review-desk"),
         args.has("--allow-claude"),
         args.has("--require-approval"),
         None,
+        mcp,
+        args.has("--remove-mcp"),
     )?;
     if !args.has("--preview") {
         review_desk::init::apply(&plan)?;

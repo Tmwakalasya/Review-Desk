@@ -145,8 +145,8 @@ struct ProjectSetupView: View {
                                 Label("Bundled CLI ready · \(setup.cliVersion ?? "")", systemImage: "checkmark.circle.fill")
                                     .font(.system(size: 12)).foregroundStyle(Theme.green)
                                 Text(plan.requireApproval
-                                     ? "Only these files will change: the project's instructions and your Claude Code user settings. Existing instructions and settings are kept. Agent permissions stay as they are."
-                                     : "Only these instruction files will change. Existing instructions are kept. Agent permissions stay as they are.")
+                                     ? "Only these files will change: the project's instructions and MCP configuration, plus your Claude Code user settings. Existing instructions and settings are kept. Agent permissions stay as they are."
+                                     : "Only these instruction files and agent MCP configuration will change. Existing instructions and settings are kept. Agent permissions stay as they are.")
                                     .font(.system(size: 13)).foregroundStyle(Theme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                                 ForEach(plan.steps) { file in

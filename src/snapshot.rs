@@ -10,7 +10,7 @@ use std::fs;
 use std::hash::Hasher;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Each side of a file is kept up to this size so a viewer can show full context.
 pub const MAX_CONTENT: u64 = 512 * 1024;
@@ -104,6 +104,33 @@ pub struct Snapshot {
     pub head: Option<String>,
     pub base: String,
     pub files: Vec<FileChange>,
+}
+
+impl Snapshot {
+    /// A stable identity for the exact snapshot shown to the reviewer.
+    /// Git's object hash is used over a versioned, canonical JSON encoding;
+    /// this does not write anything to the repository.
+    pub fn digest(&self) -> Result<String> {
+        let mut encoded = b"review-desk snapshot v1\0".to_vec();
+        encoded.extend(serde_json::to_vec(self)?);
+        let root = Path::new(&self.root);
+        match run_with_input(
+            root,
+            &["hash-object", "--stdin"],
+            encoded.clone(),
+            MAX_GIT_OUTPUT,
+        ) {
+            Ok(output) => line(output),
+            // The built-in tutorial deliberately uses a synthetic repository
+            // path. Keep its deterministic identity without invoking Git.
+            Err(_error) if !root.exists() => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                hasher.write(&encoded);
+                Ok(format!("{:016x}", hasher.finish()))
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// The top-level directory of the repository that contains `path`.
@@ -278,7 +305,11 @@ fn too_large(side: &str, bytes: u64) -> Content {
 
 /// Every base version by object ID, read through two `git cat-file` processes
 /// however many files changed: one for sizes, one for the contents worth keeping.
-fn read_blobs(root: &Path, ids: &[&str]) -> Result<HashMap<String, Content>> {
+fn read_blobs(
+    root: &Path,
+    ids: &[&str],
+    deadline: Option<Instant>,
+) -> Result<HashMap<String, Content>> {
     let mut contents = HashMap::new();
     if ids.is_empty() {
         return Ok(contents);
@@ -296,6 +327,7 @@ fn read_blobs(root: &Path, ids: &[&str]) -> Result<HashMap<String, Content>> {
     )?;
     let mut wanted = Vec::new();
     for line in String::from_utf8(sizes)?.lines() {
+        check_deadline(deadline)?;
         match line.split(' ').collect::<Vec<_>>()[..] {
             [id, "blob", size] => {
                 let size: u64 = size.parse()?;
@@ -323,6 +355,7 @@ fn read_blobs(root: &Path, ids: &[&str]) -> Result<HashMap<String, Content>> {
     // Each object is "<id> <type> <size>\n<content>\n", in request order.
     let mut rest = &output[..];
     for id in wanted {
+        check_deadline(deadline)?;
         let newline = rest
             .iter()
             .position(|byte| *byte == b'\n')
@@ -540,14 +573,30 @@ fn unmerged_paths(root: &Path) -> Result<Vec<String>> {
 /// Capture every difference between `base` and the working tree, including
 /// staged, unstaged, committed-since-base, and untracked (not ignored) files.
 pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
-    capture_inner(root, base, || {})
+    capture_inner(root, base, None, || {})
 }
 
-fn capture_inner(root: &Path, base: &str, after_files: impl FnOnce()) -> Result<Snapshot> {
+/// Capture with a caller-owned deadline. The normal CLI has no deadline; MCP
+/// uses this form so oversized or unexpectedly slow working-tree reads are
+/// rejected before a write is persisted.
+pub fn capture_with_deadline(root: &Path, base: &str, deadline: Instant) -> Result<Snapshot> {
+    capture_inner(root, base, Some(deadline), || {})
+}
+
+fn capture_inner(
+    root: &Path,
+    base: &str,
+    deadline: Option<Instant>,
+    after_files: impl FnOnce(),
+) -> Result<Snapshot> {
+    check_deadline(deadline)?;
     let head = optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    check_deadline(deadline)?;
     let branch = optional_line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     let tracked = tracked_changes(root, base)?;
+    check_deadline(deadline)?;
     let untracked = untracked_files(root)?;
+    check_deadline(deadline)?;
     let mut entries = parse_raw(&tracked)?;
     // `git diff <commit>` reports conflicted paths as plain modifications.
     let unmerged = unmerged_paths(root)?;
@@ -558,6 +607,7 @@ fn capture_inner(root: &Path, base: &str, after_files: impl FnOnce()) -> Result<
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
     {
+        check_deadline(deadline)?;
         entries.push(Entry {
             path: std::str::from_utf8(path)?.to_owned(),
             previous_path: None,
@@ -580,16 +630,20 @@ fn capture_inner(root: &Path, base: &str, after_files: impl FnOnce()) -> Result<
         .filter(|entry| !entry.submodule)
         .filter_map(|entry| entry.old_blob.as_deref())
         .collect();
-    let blobs = read_blobs(root, &ids)?;
+    let blobs = read_blobs(root, &ids, deadline)?;
     let captured = entries
         .iter()
-        .map(|entry| read_entry(root, entry, &blobs))
+        .map(|entry| {
+            check_deadline(deadline)?;
+            read_entry(root, entry, &blobs)
+        })
         .collect::<Result<Vec<_>>>()?;
     let files = captured
         .iter()
         .map(|(file, _)| file.clone())
         .collect::<Vec<_>>();
     after_files();
+    check_deadline(deadline)?;
     // Catch files appearing, disappearing or HEAD moving mid-capture. Content-only
     // writes to already-changed files are checked independently of Git's stat cache.
     if tracked_changes(root, base)? != tracked
@@ -608,6 +662,7 @@ fn capture_inner(root: &Path, base: &str, after_files: impl FnOnce()) -> Result<
     {
         return Err("The repository changed during capture. Pause writes and submit again.".into());
     }
+    check_deadline(deadline)?;
     Ok(Snapshot {
         root: root
             .to_str()
@@ -618,6 +673,13 @@ fn capture_inner(root: &Path, base: &str, after_files: impl FnOnce()) -> Result<
         base: base.to_owned(),
         files,
     })
+}
+
+fn check_deadline(deadline: Option<Instant>) -> Result<()> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err("MCP request exceeded its timeout while capturing the repository.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -653,7 +715,7 @@ mod tests {
         git(&root, &["commit", "--quiet", "-m", "base"]);
         fs::write(root.join("file.txt"), "already changed\n").unwrap();
         let base = resolve_base(&root, None).unwrap();
-        let result = capture_inner(&root, &base, || {
+        let result = capture_inner(&root, &base, None, || {
             fs::write(root.join("file.txt"), "changed during capture\n").unwrap();
         });
         assert!(

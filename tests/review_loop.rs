@@ -152,6 +152,12 @@ fn agent_and_reviewer_complete_a_review_loop() {
     );
     assert!(interdiff.contains("notes.md · removed"), "{interdiff}");
 
+    let stored = Store::open(&desk.db).unwrap().review(1).unwrap();
+    let first_digest = stored.rounds[0].snapshot_digest.as_deref();
+    let second_digest = stored.rounds[1].snapshot_digest.as_deref();
+    assert!(first_digest.is_some() && second_digest.is_some());
+    assert_ne!(first_digest, second_digest);
+
     // With two rounds, the reviewer must say which one they read.
     assert!(desk.fails(&["approve", "1"]).contains("--round 2"));
     desk.ok(&["approve", "1", "--round", "2", "Nice"]);
