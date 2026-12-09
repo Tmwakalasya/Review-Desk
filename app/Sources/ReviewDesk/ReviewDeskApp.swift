@@ -20,6 +20,8 @@ struct LaunchOptions {
     var decide: Verdict?
     /// Draw the window as focused (colored controls). Briefly takes focus; for website images.
     var active = false
+    /// Snapshot of project setup with the approval hooks switched on.
+    var requireApproval = false
 
     static let current = LaunchOptions(arguments: CommandLine.arguments)
 
@@ -43,6 +45,7 @@ struct LaunchOptions {
             case "--submit-draft": submitDraft = value == "yes"
             case "--decide": decide = value == "approve" ? .approved : value == "request" ? .changesRequested : nil
             case "--active": active = value == "yes"
+            case "--require-approval": requireApproval = value == "yes"
             case "--size":
                 let parts = value?.split(separator: "x").compactMap { Double($0) } ?? []
                 if parts.count == 2 { size = CGSize(width: parts[0], height: parts[1]) }
@@ -178,6 +181,7 @@ struct ContentView: View {
             if let project = options.setupProject, options.snapshot != nil {
                 onboarding.showSetup()
                 onboarding.setup.project = URL(fileURLWithPath: project)
+                onboarding.setup.requireApproval = options.requireApproval
                 onboarding.setup.preview()
             }
             await Snapshot.runIfRequested(model: onboarding.tutorial ?? model)

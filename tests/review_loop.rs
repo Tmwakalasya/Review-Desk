@@ -537,6 +537,7 @@ fn snapshot_preserves_crlf_working_content_and_line_coordinates() {
                 look_for: &[],
                 agent: None,
                 summary: None,
+                session: None,
             },
             &snap,
         )
@@ -573,6 +574,7 @@ fn store_persists_state_and_tracks_viewed_files() {
                 look_for: &["It works".to_owned()],
                 agent: None,
                 summary: Some("  "),
+                session: None,
             },
             &snap,
         )

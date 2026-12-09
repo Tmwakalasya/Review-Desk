@@ -70,7 +70,7 @@ pub fn start(db: &Path) -> Result<i64> {
         title: "Paginate a list",
         request: Some("Show 10 items per page. Page 1 must start with the first item."),
         look_for: &["With page = 1 and pageSize = 10, where does the slice start?".into()],
-        agent: Some(AGENT), summary: Some("Added a page offset and sliced the list. This first attempt has an off-by-one error for you to review."),
+        agent: Some(AGENT), summary: Some("Added a page offset and sliced the list. This first attempt has an off-by-one error for you to review."), session: None,
     }, &snapshot(db, FIRST))
 }
 
@@ -88,5 +88,5 @@ pub fn advance(db: &Path, id: i64) -> Result<i64> {
                 .into(),
         );
     }
-    store.add_round(id, Some("Simulated response: subtracted 1 from the page before calculating the offset. Page 1 now starts at item 0."), &snapshot(db, FIXED))
+    store.add_round(id, Some("Simulated response: subtracted 1 from the page before calculating the offset. Page 1 now starts at item 0."), None, &snapshot(db, FIXED))
 }

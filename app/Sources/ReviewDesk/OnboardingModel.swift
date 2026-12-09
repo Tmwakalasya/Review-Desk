@@ -25,6 +25,7 @@ struct SetupPlan: Codable {
     let agent: SetupAgent
     let command: String
     let allowClaude: Bool
+    let requireApproval: Bool
     let database: String?
 
     func requestValue() throws -> Any {
@@ -38,7 +39,12 @@ struct SetupPlan: Codable {
 /// the end-to-end connection check; installing instructions alone isn't one.
 @Observable @MainActor
 final class ProjectSetup {
-    var agent: SetupAgent = .claude { didSet { invalidate() } }
+    var agent: SetupAgent = .claude {
+        didSet { if agent == .codex { requireApproval = false }; invalidate() }
+    }
+    /// Claude Code hooks that keep a session from finishing until its review
+    /// is approved. They go in Claude Code's user settings, so they cover every project.
+    var requireApproval = false { didSet { invalidate() } }
     var project: URL? { didSet { invalidate() } }
     var plan: SetupPlan?
     var configured = false
@@ -95,7 +101,8 @@ final class ProjectSetup {
         do {
             try checkCLI()
             plan = try Core.call(["op": "setup_preview", "path": project.path,
-                                  "agent": agent.rawValue, "command": command], database: database)
+                                  "agent": agent.rawValue, "command": command,
+                                  "require_approval": requireApproval], database: database)
         } catch { self.error = error.localizedDescription }
     }
 

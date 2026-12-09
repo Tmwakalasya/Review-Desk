@@ -126,14 +126,29 @@ struct ProjectSetupView: View {
                             Picker("Coding agent", selection: $setup.agent) {
                                 ForEach(SetupAgent.allCases) { agent in Text(agent.label).tag(agent) }
                             }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
+                            if setup.agent != .codex {
+                                Divider()
+                                Toggle(isOn: $setup.requireApproval) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Require approval before Claude Code finishes")
+                                            .font(.system(size: 14, weight: .medium))
+                                        Text("Adds two hooks to your Claude Code user settings, for all projects. A session that submitted a review keeps checking for your decision and can't finish until you approve. Press Esc in Claude Code to take over at any time.")
+                                            .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }.toggleStyle(.switch).tint(Theme.accent)
+                            }
                         }.padding(22).background(card)
                         if let plan = setup.plan {
                             VStack(alignment: .leading, spacing: 14) {
                                 Eyebrow(text: "3 · Review the setup changes")
                                 Label("Bundled CLI ready · \(setup.cliVersion ?? "")", systemImage: "checkmark.circle.fill")
                                     .font(.system(size: 12)).foregroundStyle(Theme.green)
-                                Text("Only these instruction files will change. Existing instructions are kept. Agent permissions stay as they are.")
+                                Text(plan.requireApproval
+                                     ? "Only these files will change: the project's instructions and your Claude Code user settings. Existing instructions and settings are kept. Agent permissions stay as they are."
+                                     : "Only these instruction files will change. Existing instructions are kept. Agent permissions stay as they are.")
                                     .font(.system(size: 13)).foregroundStyle(Theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 ForEach(plan.steps) { file in
                                     DisclosureGroup {
                                         ScrollView([.horizontal, .vertical]) {
@@ -184,6 +199,9 @@ struct ProjectSetupView: View {
         VStack(alignment: .leading, spacing: 20) {
             Label("CLI verified", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
             Label("Instructions installed in \(setup.project?.lastPathComponent ?? "your project")", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
+            if setup.plan?.requireApproval == true {
+                Label("Claude Code waits for your approval before finishing", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
+            }
             Divider()
             Text("Paste this into a new agent session, then give it a small task.")
                 .font(.system(size: 13, weight: .medium))
