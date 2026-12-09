@@ -337,9 +337,6 @@ pub enum AttentionLevel {
 }
 
 #[derive(Debug, Clone, Serialize)]
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct Evidence {
     pub id: i64,
     pub digest: String,
