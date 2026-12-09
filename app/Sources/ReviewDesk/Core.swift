@@ -66,6 +66,7 @@ struct RoundInfo: Codable, Hashable, Identifiable {
     let verdictAt: Int64?
     let submittedAt: Int64
     let fileCount: Int64
+    let snapshotDigest: String?
 }
 
 struct RoundFile: Codable, Hashable, Identifiable {
@@ -94,6 +95,7 @@ struct Round: Codable, Hashable {
     let info: RoundInfo
     var files: [RoundFile]
     let comments: [Comment]
+    let currentSnapshotDigest: String?
 }
 
 enum InterdiffKind: String, Codable, Hashable {
