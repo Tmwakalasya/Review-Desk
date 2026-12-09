@@ -40,6 +40,8 @@ function protectDraft() {
     return false;
 }
 function targetComment(path, line, side) {
+    if (!canComment())
+        return;
     if (protectDraft())
         return;
     state.draft = { body: "", path, line, side };
@@ -47,6 +49,12 @@ function targetComment(path, line, side) {
     renderDiff();
     byId("comment-body")?.focus();
 }
+function canComment() {
+    const review = state.review;
+    const round = state.round;
+    return !!review && !!round && review.status !== "closed" && !round.info.verdict && review.rounds.at(-1)?.number === round.info.number;
+}
+function canDecide() { return canComment() && state.review?.status === "needs_review"; }
 function showError(error) { const node = byId("error"); node.textContent = error instanceof Error ? error.message : String(error); node.hidden = false; }
 function clearError() { byId("error").hidden = true; }
 function saveDraft() { const input = document.querySelector("#comment-body"); if (input)
@@ -157,7 +165,7 @@ function renderList() { const root = byId("review-list"); clear(root); const gro
         const button = withText("button", `review-button${review.id === state.selectedId ? " selected" : ""}`, "");
         button.type = "button";
         button.replaceChildren(withText("div", "review-title", review.title), withText("div", "review-meta", `${review.repoRoot.split(/[\\/]/).at(-1) ?? review.repoRoot} · ${review.rounds} round${review.rounds === 1 ? "" : "s"}`));
-        button.onclick = () => { void loadReview(review.id, false); };
+        activate(button, () => { void loadReview(review.id, false); });
         root.append(button);
     }
 } if (!root.childElementCount)
@@ -217,11 +225,11 @@ function renderDetails() {
     const actions = el("div", "review-actions");
     const approve = withText("button", "approve-button", "Approve");
     approve.type = "button";
-    approve.disabled = !!round.info.verdict;
+    approve.disabled = !canDecide();
     approve.onclick = () => { void submitVerdict("approved"); };
     const request = withText("button", "request-button", "Request changes");
     request.type = "button";
-    request.disabled = !!round.info.verdict;
+    request.disabled = !canDecide() || round.comments.length === 0;
     request.onclick = () => { void submitVerdict("changes_requested"); };
     actions.append(approve, request);
     root.append(actions);
@@ -252,7 +260,7 @@ async function submitComment() {
     const review = state.review;
     const round = state.round;
     const body = state.draft.body.trim();
-    if (writing || !review || !round || !body)
+    if (writing || !review || !round || !body || !canComment())
         return;
     writing = true;
     ++readGeneration;
@@ -274,7 +282,7 @@ async function submitComment() {
 async function submitVerdict(verdict) {
     const review = state.review;
     const round = state.round;
-    if (!review || !round || protectDraft())
+    if (!review || !round || !canDecide() || (verdict === "changes_requested" && round.comments.length === 0) || protectDraft())
         return;
     writing = true;
     ++readGeneration;
@@ -356,7 +364,7 @@ function renderPatch(root, patch, comments) { const container = el("div", "patch
         appendComment(container, comment, true);
 } root.append(container); }
 function commentable(row) { return isCommentableDiffRow(row); }
-function renderSideBySide(root, patch, comments) { const container = el("div", "side-by-side"); if (state.onlySince)
+function renderSideBySide(root, patch, comments) { const container = el("div", "side-by-side"); const labels = el("div", "side-labels"); labels.append(withText("span", "side-label", state.onlySince ? `Round ${state.interdiff?.earlier ?? 1}` : "Before"), withText("span", "side-label", state.onlySince ? `Round ${state.selectedRound ?? 1}` : "After")); container.append(labels); if (state.onlySince)
     for (const comment of state.earlierComments.filter(item => item.path === state.selectedFile || !item.path))
         appendComment(container, comment, false); for (const row of toSideBySide(parsePatch(patch))) {
     if (row.kind === "hunk") {

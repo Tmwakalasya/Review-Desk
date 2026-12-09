@@ -51,6 +51,7 @@ button { cursor: pointer; }
 .group-title { color: var(--tertiary); font-size: 11px; font-weight: 700; letter-spacing: .06em; margin: 14px 8px 5px; text-transform: uppercase; }
 .review-button { background: transparent; border: 0; border-radius: 6px; display: block; padding: 8px; text-align: left; width: 100%; }
 .review-button:hover, .review-button.selected { background: var(--accent-soft); }
+.review-button:focus-visible, .file-button:focus-visible, .diff-row:focus-visible, .side-line:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .review-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-meta, .muted { color: var(--secondary); font-size: 11px; }
 .review-pane { padding: 18px; }
@@ -103,6 +104,9 @@ h2 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .diff-modes { display: inline-flex; gap: 4px; margin-left: 12px; }
 .secondary-button.selected { background: var(--accent-soft); border-color: var(--accent); }
 .side-by-side { min-width: 760px; padding-bottom: 40px; }
+.side-labels { background: var(--paper); border-bottom: 1px solid var(--rule); display: grid; grid-template-columns: 1fr 1fr; position: sticky; top: 0; z-index: 1; }
+.side-label { color: var(--secondary); font-size: 11px; font-weight: 600; padding: 8px 16px; }
+.side-label + .side-label { border-left: 1px solid var(--rule); }
 .side-pair { display: grid; grid-template-columns: 1fr 1fr; }
 .side-cell { min-width: 0; border-right: 1px solid var(--rule); }
 .side-cell:last-child { border-right: 0; }
@@ -117,3 +121,4 @@ h2 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .side-cell.removed code { color: var(--red); }
 .side-hunk { background: var(--hunk); color: var(--secondary); padding: 6px 16px; }
 @media (max-width: 1050px) { .layout { grid-template-columns: 220px 320px minmax(360px, 1fr); } }
+@media (max-width: 760px) { .topbar { padding: 9px 12px; } .topbar strong { font-size: 14px; } .layout { display: block; height: auto; } .sidebar, .review-pane, .diff-pane { border-right: 0; min-height: 0; max-height: none; overflow: visible; } .sidebar { border-bottom: 1px solid var(--rule); max-height: 30vh; overflow: auto; } .review-pane { border-bottom: 1px solid var(--rule); } .diff-pane { min-height: 55vh; overflow: auto; } .review-actions, .comment-form { flex-wrap: wrap; } }

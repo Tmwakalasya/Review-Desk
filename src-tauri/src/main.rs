@@ -49,6 +49,36 @@ async fn load_interdiff(id: i64, number: i64) -> Result<Value, String> {
     read(json!({ "op": "interdiff", "id": id, "number": number })).await
 }
 
+#[tauri::command]
+async fn setup_preview(path: String, agent: review_desk::init::Agent, command: String) -> Result<Value, String> {
+    read(json!({ "op": "setup_preview", "path": path, "agent": agent, "command": command })).await
+}
+
+#[tauri::command]
+async fn setup_apply(plan: review_desk::init::Setup) -> Result<Value, String> {
+    read(json!({ "op": "setup_apply", "plan": plan })).await
+}
+
+#[tauri::command]
+async fn tutorial_start() -> Result<Value, String> {
+    read(json!({ "op": "tutorial_start" })).await
+}
+
+#[tauri::command]
+async fn tutorial_advance(id: i64) -> Result<Value, String> {
+    read(json!({ "op": "tutorial_advance", "id": id })).await
+}
+
+#[tauri::command]
+async fn agent_guide() -> Result<Value, String> {
+    read(json!({ "op": "guide" })).await
+}
+
+#[tauri::command]
+async fn close_review(id: i64) -> Result<Value, String> {
+    write(json!({ "op": "close", "id": id })).await
+}
+
 async fn write(request: Value) -> Result<Value, String> {
     read(request).await
 }
@@ -93,6 +123,12 @@ fn main() {
             load_review,
             load_round,
             load_interdiff,
+            setup_preview,
+            setup_apply,
+            tutorial_start,
+            tutorial_advance,
+            agent_guide,
+            close_review,
             add_comment,
             delete_comment,
             set_viewed,
