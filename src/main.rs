@@ -574,6 +574,23 @@ fn show(args: &Args) -> Result<()> {
     if let Some(summary) = &info.summary {
         print!("Round {} summary\n{}\n", info.number, indent(summary));
     }
+    if !round.evidence.is_empty() {
+        println!("Checks ({})", round.evidence.len());
+        for evidence in &round.evidence {
+            println!(
+                "  {} · {} · {} · {}{}",
+                evidence.check_name,
+                evidence.provider,
+                evidence.result,
+                if evidence.verified {
+                    "verified"
+                } else {
+                    "agent reported / unverified"
+                },
+                if evidence.stale { " · stale" } else { "" }
+            );
+        }
+    }
     println!("Files ({})", round.files.len());
     let width = round
         .files

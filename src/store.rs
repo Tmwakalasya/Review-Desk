@@ -30,6 +30,23 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE rounds ADD COLUMN session TEXT;",
     // 3 (0.6): the exact snapshot identity that the reviewer saw.
     "ALTER TABLE rounds ADD COLUMN snapshot_digest TEXT;",
+    // 4: checks attached to a captured round. Evidence is never trusted by
+    // an agent-facing path; verified is reserved for future local/importer
+    // integrations.
+    "CREATE TABLE evidence (
+        id INTEGER PRIMARY KEY,
+        round_id INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        check_name TEXT NOT NULL,
+        result TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER NOT NULL,
+        provenance TEXT NOT NULL CHECK (provenance IN ('agent_reported', 'local_runner', 'github_actions')),
+        run_id TEXT,
+        verified INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX evidence_by_round ON evidence(round_id);",
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -148,6 +165,25 @@ pub enum Side {
     Old,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceProvenance {
+    AgentReported,
+    LocalRunner,
+    GithubActions,
+}
+
+impl EvidenceProvenance {
+    fn parse(text: String) -> Result<Self> {
+        match text.as_str() {
+            "agent_reported" => Ok(Self::AgentReported),
+            "local_runner" => Ok(Self::LocalRunner),
+            "github_actions" => Ok(Self::GithubActions),
+            other => Err(format!("Unknown evidence provenance {other:?} in database").into()),
+        }
+    }
+}
+
 impl Side {
     fn as_str(self) -> &'static str {
         match self {
@@ -182,6 +218,16 @@ pub struct NewComment<'a> {
     /// A 1-based line, on the given side of `path`.
     pub line: Option<(i64, Side)>,
     pub body: &'a str,
+}
+
+pub struct NewEvidence<'a> {
+    pub digest: &'a str,
+    pub provider: &'a str,
+    pub check_name: &'a str,
+    pub result: &'a str,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub run_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -243,10 +289,27 @@ pub struct Round {
     pub info: RoundInfo,
     pub files: Vec<RoundFile>,
     pub comments: Vec<Comment>,
+    pub evidence: Vec<Evidence>,
     /// The digest of the repository as it exists now, when the repository is
     /// available. This lets the UI distinguish the reviewed snapshot from
     /// later working-tree changes.
     pub current_snapshot_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Evidence {
+    pub id: i64,
+    pub digest: String,
+    pub provider: String,
+    #[serde(rename = "check")]
+    pub check_name: String,
+    pub result: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub provenance: EvidenceProvenance,
+    pub run_id: Option<String>,
+    pub verified: bool,
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -570,6 +633,12 @@ impl Store {
         };
         let files = load_files(&self.conn, info.id)?;
         let comments = load_comments(&self.conn, info.id)?;
+        let evidence = load_evidence(
+            &self.conn,
+            info.id,
+            review.rounds.last().map(|round| round.id),
+            info.snapshot_digest.as_deref(),
+        )?;
         let current_snapshot_digest = current_snapshot_digest(&review.repo_root, &info.base)
             .ok()
             .flatten();
@@ -577,8 +646,40 @@ impl Store {
             info,
             files,
             comments,
+            evidence,
             current_snapshot_digest,
         })
+    }
+
+    /// Record agent-reported evidence. It is always unverified, regardless
+    /// of the claimed provenance or result; only a future trusted integration
+    /// may create verified evidence.
+    pub fn add_agent_evidence(
+        &mut self,
+        review_id: i64,
+        round: i64,
+        evidence: &NewEvidence,
+    ) -> Result<i64> {
+        let digest = nonempty_evidence(evidence.digest, "digest")?;
+        let provider = nonempty_evidence(evidence.provider, "provider")?;
+        let check_name = nonempty_evidence(evidence.check_name, "check")?;
+        let result = nonempty_evidence(evidence.result, "result")?;
+        if evidence.started_at < 0 || evidence.finished_at < evidence.started_at {
+            return Err("Evidence times must be non-negative and finish after they start.".into());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        let round = round_on_screen(&review, round)?;
+        tx.execute(
+            "INSERT INTO evidence (round_id, digest, provider, check_name, result, started_at, finished_at, provenance, run_id, verified)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'agent_reported', ?8, 0)",
+            params![round.id, digest, provider, check_name, result, evidence.started_at, evidence.finished_at, evidence.run_id],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Comment on round `round`, which must still be the latest and undecided.
@@ -1206,6 +1307,83 @@ fn load_comments(conn: &Connection, round_id: i64) -> Result<Vec<Comment>> {
         });
     }
     Ok(comments)
+}
+
+fn load_evidence(
+    conn: &Connection,
+    round_id: i64,
+    latest_round_id: Option<i64>,
+    snapshot_digest: Option<&str>,
+) -> Result<Vec<Evidence>> {
+    if !has_table(conn, "evidence")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn.prepare(
+        "SELECT id, digest, provider, check_name, result, started_at, finished_at,
+                provenance, run_id, verified
+         FROM evidence WHERE round_id = ?1 ORDER BY id",
+    )?;
+    let rows = statement.query_map([round_id], |row| {
+        Ok((
+            row.get(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, Option<String>>(8)?,
+            row.get::<_, i64>(9)? != 0,
+        ))
+    })?;
+    rows.map(|row| {
+        let (
+            id,
+            digest,
+            provider,
+            check_name,
+            result,
+            started_at,
+            finished_at,
+            provenance,
+            run_id,
+            verified,
+        ) = row?;
+        Ok(Evidence {
+            id,
+            stale: latest_round_id != Some(round_id) || snapshot_digest != Some(digest.as_str()),
+            digest,
+            provider,
+            check_name,
+            result,
+            started_at,
+            finished_at,
+            provenance: EvidenceProvenance::parse(provenance)?,
+            run_id,
+            verified,
+        })
+    })
+    .collect()
+}
+
+fn has_table(conn: &Connection, table: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )?)
+}
+
+fn nonempty_evidence<'a>(value: &'a str, label: &str) -> Result<&'a str> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err(format!("Evidence {label} must not be empty.").into())
+    } else if value.chars().count() > 1_000 {
+        Err(format!("Evidence {label} is limited to 1,000 characters.").into())
+    } else {
+        Ok(value)
+    }
 }
 
 #[cfg(test)]

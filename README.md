@@ -150,7 +150,7 @@ or prevent you from interrupting it. See the
 ### MCP stdio server
 
 The agent-facing MCP server exposes `review.submit`, `review.status`,
-`review.feedback`, and `review.resubmit`. It never exposes approval, verdict, or
+`review.feedback`, `review.resubmit`, and `review.evidence`. It never exposes approval, verdict, or
 audit-history mutation tools. Start it with an explicit repository allowlist:
 
 ```sh
@@ -165,11 +165,17 @@ requires the expected current round, so a delayed agent write is rejected
 after another round arrives. Setup/onboarding that generates exact Claude Code
 and Codex MCP configuration is tracked separately in RD-N06.
 
-**Upgrading from 0.5.0:** the first database open upgrades it to schema v2 to
-record session ownership. Review Desk keeps a `reviews.db.v1.backup` alongside
-the database before upgrading; existing reviews, rounds, and comments are
-preserved. Older app/CLI versions cannot open a v2 database, so update both
-together. Project setup uses the CLI bundled inside the app.
+`review.evidence` records the snapshot digest, provider, check, result, start and
+finish times, provenance, and optional run ID. Agent-reported evidence is always
+shown as unverified; evidence from an earlier round is shown as stale after a
+resubmission. The Mac app and `review-desk show` display these records.
+
+**Upgrading from 0.5.0:** the first database open upgrades it to schema v4 to
+record session ownership, snapshot digests, and check evidence. Review Desk
+keeps a versioned backup alongside the database before upgrading; existing
+reviews, rounds, comments, and captured files are preserved. Older app/CLI
+versions cannot open a v4 database, so update both together. Project setup uses
+the CLI bundled inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.

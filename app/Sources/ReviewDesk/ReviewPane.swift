@@ -16,6 +16,7 @@ struct ReviewPane: View {
                                 RequestSection(review: review)
                             }
                             RoundSection(review: review, round: round)
+                            EvidenceSection(evidence: round.evidence)
                             FilesSection(round: round)
                         }
                         .padding(.horizontal, 18)
@@ -235,6 +236,61 @@ private struct GeneralComments: View {
                 .padding(.leading, -8)
             }
         }
+    }
+}
+
+private struct EvidenceSection: View {
+    let evidence: [Evidence]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(text: "Checks", trailing: "\(evidence.count)")
+            if evidence.isEmpty {
+                Text("No check evidence was reported for this round.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.tertiary)
+            } else {
+                ForEach(evidence) { item in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 7) {
+                            Image(systemName: item.verified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(item.verified ? Theme.green : Theme.amber)
+                            Text(item.check)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                            Spacer()
+                            Text(item.verified ? "Verified" : "Agent reported · unverified")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(item.verified ? Theme.green : Theme.amber)
+                        }
+                        HStack(spacing: 8) {
+                            Text("\(item.provider) · \(item.result)")
+                            Text(item.provenanceLabel)
+                            if let run = item.runId { Text("run \(run)") }
+                            Text("captured \(String(item.digest.prefix(12)))")
+                            if item.stale { Text("stale").foregroundStyle(Theme.amber) }
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondary)
+                        .textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Text("started \(date(item.startedAt))")
+                            Text("finished \(date(item.finishedAt))")
+                        }
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.tertiary)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Theme.raised))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
+                }
+            }
+        }
+    }
+
+    private func date(_ timestamp: Int64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(timestamp))
+            .formatted(date: .abbreviated, time: .shortened)
     }
 }
 
