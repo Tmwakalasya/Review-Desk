@@ -47,6 +47,25 @@ const MIGRATIONS: &[&str] = &[
         verified INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX evidence_by_round ON evidence(round_id);",
+    // 5: opt-in, metadata-only local metrics.
+    "CREATE TABLE metrics_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        updated_at INTEGER NOT NULL
+    );
+    INSERT INTO metrics_settings (id, enabled, updated_at) VALUES (1, 0, 0);
+    CREATE TABLE metrics_events (
+        id INTEGER PRIMARY KEY,
+        event TEXT NOT NULL CHECK (event IN (
+            'activation', 'review_started', 'round_submitted',
+            'review_approved', 'review_changes_requested', 'review_closed',
+            'command_failed'
+        )),
+        occurred_at INTEGER NOT NULL,
+        app_version TEXT NOT NULL,
+        platform TEXT NOT NULL
+    );
+    CREATE INDEX metrics_events_by_time ON metrics_events(occurred_at);",
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -464,6 +483,8 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         insert_round(&tx, id, 1, new.summary, new.session, snapshot, now)?;
+        crate::metrics::record_activation(&tx, now)?;
+        crate::metrics::record_event(&tx, crate::metrics::Event::ReviewStarted, now)?;
         tx.commit()?;
         Ok(id)
     }
@@ -524,6 +545,7 @@ impl Store {
         }
         let number = latest.number + 1;
         insert_round(&tx, review_id, number, summary, session, snapshot, now)?;
+        crate::metrics::record_event(&tx, crate::metrics::Event::RoundSubmitted, now)?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(number)
@@ -800,6 +822,14 @@ impl Store {
             )
             .into());
         }
+        crate::metrics::record_event(
+            &tx,
+            match verdict {
+                Verdict::Approved => crate::metrics::Event::ReviewApproved,
+                Verdict::ChangesRequested => crate::metrics::Event::ReviewChangesRequested,
+            },
+            now,
+        )?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(())
@@ -867,7 +897,28 @@ impl Store {
         if changed == 0 {
             return Err(format!("Review #{review_id} does not exist.").into());
         }
+        crate::metrics::record_event(&self.conn, crate::metrics::Event::ReviewClosed, now)?;
         Ok(())
+    }
+
+    pub fn metrics_status(&self) -> Result<crate::metrics::Status> {
+        crate::metrics::status(&self.conn)
+    }
+
+    pub fn enable_metrics(&mut self) -> Result<()> {
+        crate::metrics::set_enabled(&self.conn, true, now()?)
+    }
+
+    pub fn disable_metrics(&mut self) -> Result<()> {
+        crate::metrics::set_enabled(&self.conn, false, now()?)
+    }
+
+    pub fn delete_metrics(&mut self) -> Result<()> {
+        crate::metrics::delete(&self.conn)
+    }
+
+    pub fn record_metric_failure(&mut self) -> Result<()> {
+        crate::metrics::record_event(&self.conn, crate::metrics::Event::CommandFailed, now()?)
     }
 }
 
