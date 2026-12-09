@@ -92,29 +92,18 @@ fn export_is_complete_json_and_does_not_overwrite() {
 }
 
 #[test]
-fn delete_requires_scope_and_confirmation_and_verifies_cascade() {
+fn delete_verifies_cascade_without_exposing_a_cli_path() {
     let repo = Repository::new();
     let db = database(&repo);
-    let command = env!("CARGO_BIN_EXE_review-desk");
-    let run = |args: &[&str]| {
-        Command::new(command)
-            .args(args)
-            .env("REVIEW_DESK_DB", &db)
-            .output()
-            .unwrap()
-    };
-    let missing = run(&["delete", "1"]);
-    assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("--confirm"));
+    let mut store = Store::open(&db).unwrap();
 
-    let deleted = run(&["delete", "1", "--confirm"]);
-    assert!(
-        deleted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&deleted.stderr)
-    );
-    assert!(String::from_utf8_lossy(&deleted.stdout).contains("Post-delete verification"));
-    let store = Store::open(&db).unwrap();
+    let deleted = store.delete_review(1).unwrap();
+    assert_eq!(deleted.deleted_reviews, 1);
     assert!(store.list(true).unwrap().is_empty());
     assert!(store.review(1).is_err());
+
+    let command = env!("CARGO_BIN_EXE_review-desk");
+    let help = Command::new(command).arg("--help").output().unwrap();
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(!help_text.contains("delete ID"));
 }
