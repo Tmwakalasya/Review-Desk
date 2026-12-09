@@ -161,3 +161,37 @@ fn rejects_a_repository_outside_the_allowlist() {
     );
     let _ = fs::remove_file(database);
 }
+
+#[test]
+fn timeout_is_checked_before_tool_work() {
+    let repo = Repository::new();
+    repo.write("change.txt", "base\n");
+    repo.commit();
+    repo.write("change.txt", "changed\n");
+    let database = std::env::temp_dir().join(format!(
+        "review-desk-mcp-timeout-{}-{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut server = Server::new(Config {
+        database: database.clone(),
+        allowed_roots: vec![repo.0.clone()],
+        timeout: Duration::ZERO,
+    })
+    .unwrap();
+    let response = call(
+        &mut server,
+        &[json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"review.submit","arguments":{
+                "title":"too late","repo_root":repo.0,"idempotency_key":"timeout"
+            }}
+        })],
+    )[0]
+    .clone();
+    assert_eq!(response["result"]["isError"], true);
+    assert!(!database.exists());
+}

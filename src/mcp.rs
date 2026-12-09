@@ -151,14 +151,22 @@ impl Server {
             return rpc_error(id, -32600, "jsonrpc must be \"2.0\"");
         }
         let started = Instant::now();
+        let deadline = started + self.config.timeout;
         let result = match request.method.as_str() {
             "initialize" => Ok(initialize_result()),
             "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-            "tools/call" => self.call_tool(request.params),
+            "tools/call" => self.call_tool(request.params, deadline),
             "notifications/initialized" => Ok(Value::Null),
             _ => Err((-32601, format!("Unknown MCP method {:?}", request.method))),
         };
         if started.elapsed() > self.config.timeout {
+            if request.method == "tools/call" {
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": tool_error("MCP request exceeded its timeout")
+                });
+            }
             return rpc_error(id, -32000, "MCP request exceeded its timeout");
         }
         match result {
@@ -167,14 +175,18 @@ impl Server {
         }
     }
 
-    fn call_tool(&mut self, params: Option<Value>) -> std::result::Result<Value, (i64, String)> {
+    fn call_tool(
+        &mut self,
+        params: Option<Value>,
+        deadline: Instant,
+    ) -> std::result::Result<Value, (i64, String)> {
         let params: CallParams = from_value(params, "tools/call params")?;
         let arguments = params.arguments;
         let output = match params.name.as_str() {
-            "review.submit" => self.submit(arguments),
-            "review.status" => self.status(arguments),
-            "review.feedback" => self.feedback(arguments),
-            "review.resubmit" => self.resubmit(arguments),
+            "review.submit" => self.submit(arguments, deadline),
+            "review.status" => self.status(arguments, deadline),
+            "review.feedback" => self.feedback(arguments, deadline),
+            "review.resubmit" => self.resubmit(arguments, deadline),
             _ => Err((-32602, format!("Unknown MCP tool {:?}", params.name))),
         };
         match output {
@@ -184,7 +196,12 @@ impl Server {
         }
     }
 
-    fn submit(&mut self, arguments: Value) -> std::result::Result<Value, (i64, String)> {
+    fn submit(
+        &mut self,
+        arguments: Value,
+        deadline: Instant,
+    ) -> std::result::Result<Value, (i64, String)> {
+        check_deadline(deadline)?;
         let args: SubmitArgs = from_value(Some(arguments.clone()), "review.submit arguments")?;
         let key = require_key(&args.idempotency_key)?;
         let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
@@ -193,7 +210,8 @@ impl Server {
         }
         let root = self.allowed_root(&args.repo_root)?;
         let base = snapshot::resolve_base(&root, args.base.as_deref()).map_err(internal)?;
-        let captured = snapshot::capture(&root, &base).map_err(internal)?;
+        let captured = snapshot::capture_with_deadline(&root, &base, deadline).map_err(internal)?;
+        check_deadline(deadline)?;
         if captured.files.is_empty() {
             return Err((
                 -32000,
@@ -214,6 +232,7 @@ impl Server {
                 &captured,
             )
             .map_err(internal)?;
+        check_deadline(deadline)?;
         let output = json!({
             "review_id": id,
             "round": 1,
@@ -224,27 +243,44 @@ impl Server {
         Ok(output)
     }
 
-    fn status(&self, arguments: Value) -> std::result::Result<Value, (i64, String)> {
+    fn status(
+        &self,
+        arguments: Value,
+        deadline: Instant,
+    ) -> std::result::Result<Value, (i64, String)> {
+        check_deadline(deadline)?;
         let args: StatusArgs = from_value(Some(arguments), "review.status arguments")?;
         let root = self.allowed_root(&args.repo_root)?;
         let store = Store::open(&self.config.database).map_err(internal)?;
         let review = store.review(args.review_id).map_err(internal)?;
         ensure_review_root(&review.repo_root, &root)?;
         let round = store.round(args.review_id, args.round).map_err(internal)?;
+        check_deadline(deadline)?;
         Ok(json!({ "review": review, "round": round }))
     }
 
-    fn feedback(&self, arguments: Value) -> std::result::Result<Value, (i64, String)> {
+    fn feedback(
+        &self,
+        arguments: Value,
+        deadline: Instant,
+    ) -> std::result::Result<Value, (i64, String)> {
+        check_deadline(deadline)?;
         let args: StatusArgs = from_value(Some(arguments), "review.feedback arguments")?;
         let root = self.allowed_root(&args.repo_root)?;
         let store = Store::open(&self.config.database).map_err(internal)?;
         let review = store.review(args.review_id).map_err(internal)?;
         ensure_review_root(&review.repo_root, &root)?;
         let round = store.round(args.review_id, args.round).map_err(internal)?;
+        check_deadline(deadline)?;
         Ok(feedback::json(&review, &round))
     }
 
-    fn resubmit(&mut self, arguments: Value) -> std::result::Result<Value, (i64, String)> {
+    fn resubmit(
+        &mut self,
+        arguments: Value,
+        deadline: Instant,
+    ) -> std::result::Result<Value, (i64, String)> {
+        check_deadline(deadline)?;
         let args: ResubmitArgs = from_value(Some(arguments.clone()), "review.resubmit arguments")?;
         let key = require_key(&args.idempotency_key)?;
         let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
@@ -270,7 +306,8 @@ impl Server {
         if base.is_empty() {
             return Err((-32000, "Review has no base revision.".into()));
         }
-        let captured = snapshot::capture(&root, &base).map_err(internal)?;
+        let captured = snapshot::capture_with_deadline(&root, &base, deadline).map_err(internal)?;
+        check_deadline(deadline)?;
         if captured.files.is_empty() {
             return Err((
                 -32000,
@@ -286,6 +323,7 @@ impl Server {
                 &captured,
             )
             .map_err(internal)?;
+        check_deadline(deadline)?;
         let output = json!({
             "review_id": args.review_id,
             "round": round,
@@ -467,4 +505,12 @@ fn ensure_review_root(
 
 fn internal(error: impl std::fmt::Display) -> (i64, String) {
     (-32000, error.to_string())
+}
+
+fn check_deadline(deadline: Instant) -> std::result::Result<(), (i64, String)> {
+    if Instant::now() >= deadline {
+        Err((-32000, "MCP request exceeded its timeout".into()))
+    } else {
+        Ok(())
+    }
 }
