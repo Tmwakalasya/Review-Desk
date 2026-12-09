@@ -5,6 +5,10 @@ use review_desk::metrics::RETENTION_DAYS;
 use review_desk::snapshot;
 use review_desk::store::{NewReview, Store, Verdict, now};
 use rusqlite::Connection;
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 
 fn setup() -> (Repository, Store) {
     let repo = Repository::new();
@@ -107,4 +111,44 @@ fn status_prunes_old_events_without_recording_a_new_event() {
     drop(conn);
 
     assert_eq!(store.metrics_status().unwrap().event_count, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_failures_do_not_record_metrics() {
+    let repo = Repository::new();
+    let path = repo.0.join("metrics.db");
+    let mut store = Store::open(&path).unwrap();
+    store.enable_metrics().unwrap();
+    let before = store.metrics_status().unwrap().event_count;
+    drop(store);
+
+    let mut child = Command::new("script")
+        .args([
+            "-q",
+            "/dev/null",
+            env!("CARGO_BIN_EXE_review-desk"),
+            "run",
+            "--repo",
+            repo.0.to_str().unwrap(),
+            "--timeout-ms",
+            "1000",
+            "--max-log-bytes",
+            "128",
+            "--",
+            "/bin/false",
+        ])
+        .env("REVIEW_DESK_DB", &path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"RUN\n").unwrap();
+    input.flush().unwrap();
+    let output = child.wait_with_output().unwrap();
+    drop(input);
+    assert!(!output.status.success());
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.metrics_status().unwrap().event_count, before);
 }

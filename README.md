@@ -179,6 +179,20 @@ the CLI bundled inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
+
+### Optional isolated runner
+
+Review Desk can run a reviewer-selected fixture after an interactive consent
+prompt:
+
+    review-desk run --repo PATH --timeout-ms 60000 --max-log-bytes 65536 -- COMMAND [ARGS...]
+
+On macOS this uses `sandbox-exec` with network access denied and file access
+limited to the selected repository. It is best-effort isolation, not a claim
+of tamper-proofing or a defense against the local user, a compromised OS, or a
+sandbox escape. It fails closed on unsupported platforms, times out, bounds
+each output stream, and never creates evidence, verdicts, telemetry, or
+uploads.
 For a fresh local trial without touching your regular reviews:
 
 ```sh
@@ -315,7 +329,8 @@ Base versions are read through one `git cat-file --batch` (plus one
 starts the same handful of Git processes however many files changed.
 
 Review capture only reads the repository. Review Desk never commits, stages,
-resets, or runs project code, and it disables Git's external diff, textconv, and fsmonitor
+or resets, and capture never runs project code; the optional runner is a separate,
+explicitly consented feature described above. Capture disables Git's external diff, textconv, and fsmonitor
 helpers. Pause agents while submitting: added and removed files and a moving HEAD
 are detected, but content-only edits during a capture can still race.
 
