@@ -76,6 +76,16 @@ fn exposes_only_agent_tools_and_rejects_unknown_fields() {
     );
     assert!(!names.iter().any(|name| name.contains("approve")));
     assert_eq!(responses[2]["error"]["code"], -32602);
+
+    let invalid = call(
+        &mut server,
+        &[json!({
+            "jsonrpc":"2.0","id":4,"method":"tools/call",
+            "params":{"name":"review.status","arguments":{"review_id":0,"repo_root":repo.0}}
+        })],
+    )[0]
+    .clone();
+    assert_eq!(invalid["error"]["code"], -32602);
     let _ = fs::remove_file(database);
 }
 
@@ -120,6 +130,24 @@ fn submit_is_allowlisted_and_idempotent_and_resubmit_requires_expected_round() {
     assert_eq!(
         evidence_response["result"]["structuredContent"]["provenance"],
         "agent_reported"
+    );
+
+    let conflict = call(
+        &mut server,
+        &[json!({
+            "jsonrpc":"2.0","id":6,"method":"tools/call",
+            "params":{"name":"review.submit","arguments":{
+                "title":"different","repo_root":repo.0,"idempotency_key":"submit-1"
+            }}
+        })],
+    )[0]
+    .clone();
+    assert_eq!(conflict["result"]["isError"], true);
+    assert!(
+        conflict["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("reused with different arguments")
     );
 
     repo.write("change.txt", "second change\n");

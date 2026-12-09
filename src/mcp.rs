@@ -281,6 +281,10 @@ impl Server {
     ) -> std::result::Result<Value, (i64, String)> {
         check_deadline(deadline)?;
         let args: StatusArgs = from_value(Some(arguments), "review.status arguments")?;
+        positive_id(args.review_id, "review_id")?;
+        if let Some(round) = args.round {
+            positive_round(round, "round")?;
+        }
         let root = self.allowed_root(&args.repo_root)?;
         let store = Store::open(&self.config.database).map_err(internal)?;
         let review = store.review(args.review_id).map_err(internal)?;
@@ -297,6 +301,10 @@ impl Server {
     ) -> std::result::Result<Value, (i64, String)> {
         check_deadline(deadline)?;
         let args: StatusArgs = from_value(Some(arguments), "review.feedback arguments")?;
+        positive_id(args.review_id, "review_id")?;
+        if let Some(round) = args.round {
+            positive_round(round, "round")?;
+        }
         let root = self.allowed_root(&args.repo_root)?;
         let store = Store::open(&self.config.database).map_err(internal)?;
         let review = store.review(args.review_id).map_err(internal)?;
@@ -313,6 +321,8 @@ impl Server {
     ) -> std::result::Result<Value, (i64, String)> {
         check_deadline(deadline)?;
         let args: ResubmitArgs = from_value(Some(arguments.clone()), "review.resubmit arguments")?;
+        positive_id(args.review_id, "review_id")?;
+        positive_round(args.expected_round, "expected_round")?;
         let key = require_key(&args.idempotency_key)?;
         let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
         if let Some(replay) = self.replay(&key, &fingerprint)? {
@@ -372,6 +382,8 @@ impl Server {
     ) -> std::result::Result<Value, (i64, String)> {
         check_deadline(deadline)?;
         let args: EvidenceArgs = from_value(Some(arguments.clone()), "review.evidence arguments")?;
+        positive_id(args.review_id, "review_id")?;
+        positive_round(args.round, "round")?;
         if args.provenance != "agent_reported" {
             return Err((
                 -32602,
@@ -574,6 +586,18 @@ fn from_value<T: for<'de> Deserialize<'de>>(
 
 fn require_key(key: &str) -> std::result::Result<String, (i64, String)> {
     nonempty(key, "idempotency_key").map(str::to_owned)
+}
+
+fn positive_id(value: i64, label: &str) -> std::result::Result<(), (i64, String)> {
+    if value < 1 {
+        Err((-32602, format!("{label} must be at least 1")))
+    } else {
+        Ok(())
+    }
+}
+
+fn positive_round(value: i64, label: &str) -> std::result::Result<(), (i64, String)> {
+    positive_id(value, label)
 }
 
 fn nonempty<'a>(value: &'a str, label: &str) -> std::result::Result<&'a str, (i64, String)> {
