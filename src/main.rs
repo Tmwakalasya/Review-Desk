@@ -1,7 +1,9 @@
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
-use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, runner, snapshot};
+use review_desk::{
+    AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, runner, snapshot,
+};
 use std::env;
 #[cfg(unix)]
 use std::fs;
