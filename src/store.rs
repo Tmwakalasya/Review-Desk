@@ -1,7 +1,7 @@
 //! Reviews, rounds, files and comments in one SQLite file. The CLI, agents and
 //! the Mac app all read and write the same database.
 use crate::Result;
-use crate::snapshot::{Change, FileChange, Snapshot};
+use crate::snapshot::{self, Change, FileChange, Snapshot};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -28,6 +28,8 @@ const MIGRATIONS: &[&str] = &[
     // `REVIEW_DESK_SESSION`, so a Claude Code Stop hook can hold that session
     // until its review is decided.
     "ALTER TABLE rounds ADD COLUMN session TEXT;",
+    // 3 (0.6): the exact snapshot identity that the reviewer saw.
+    "ALTER TABLE rounds ADD COLUMN snapshot_digest TEXT;",
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -225,6 +227,8 @@ pub struct RoundInfo {
     pub verdict_at: Option<i64>,
     pub submitted_at: i64,
     pub file_count: i64,
+    /// Identity of the exact snapshot captured for this round.
+    pub snapshot_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -239,6 +243,10 @@ pub struct Round {
     pub info: RoundInfo,
     pub files: Vec<RoundFile>,
     pub comments: Vec<Comment>,
+    /// The digest of the repository as it exists now, when the repository is
+    /// available. This lets the UI distinguish the reviewed snapshot from
+    /// later working-tree changes.
+    pub current_snapshot_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -449,14 +457,24 @@ impl Store {
               AND latest.number = (SELECT MAX(number) FROM rounds y WHERE y.review_id = r.id)
              WHERE r.closed_at IS NULL
                AND latest.session = ?1
-               AND (latest.verdict IS NULL OR latest.verdict = 'changes_requested')
              ORDER BY r.id",
         )?;
         let ids = statement
             .query_map([session], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
         ids.into_iter()
-            .map(|(id, round)| Ok((load_review(&self.conn, id)?, round)))
+            .filter_map(|(id, round)| match load_review(&self.conn, id) {
+                Ok(review)
+                    if matches!(
+                        review.status,
+                        Status::NeedsReview | Status::ChangesRequested
+                    ) =>
+                {
+                    Some(Ok((review, round)))
+                }
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
             .collect()
     }
 
@@ -489,7 +507,15 @@ impl Store {
         for row in rows {
             let ((id, title, repo_root, agent), (updated_at, closed_at, rounds, verdict, files)) =
                 row?;
-            let status = Status::derive(closed_at, Verdict::parse(verdict)?);
+            let parsed_verdict = Verdict::parse(verdict)?;
+            let status = if parsed_verdict == Some(Verdict::Approved) {
+                // Approved status is conditional on the live repository still
+                // matching the approved snapshot. Reuse the same check as the
+                // detail view so the inbox cannot hide a stale approval.
+                load_review(&self.conn, id)?.status
+            } else {
+                Status::derive(closed_at, parsed_verdict)
+            };
             if include_done || matches!(status, Status::NeedsReview | Status::ChangesRequested) {
                 reviews.push(ReviewSummary {
                     id,
@@ -520,10 +546,14 @@ impl Store {
         };
         let files = load_files(&self.conn, info.id)?;
         let comments = load_comments(&self.conn, info.id)?;
+        let current_snapshot_digest = current_snapshot_digest(&review.repo_root, &info.base)
+            .ok()
+            .flatten();
         Ok(Round {
             info,
             files,
             comments,
+            current_snapshot_digest,
         })
     }
 
@@ -605,9 +635,22 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A v1 round has all captured material but no digest column. Backfill
+        // it before a verdict can bind approval to an exact snapshot.
+        backfill_snapshot_digests(&tx)?;
         let review = load_review(&tx, review_id)?;
         let round = round_on_screen(&review, round)?;
         undecided(review_id, round)?;
+        if verdict == Verdict::Approved
+            && let Some(current) = current_snapshot_digest(&review.repo_root, &round.base)?
+            && round.snapshot_digest.as_deref() != Some(current.as_str())
+        {
+            return Err(format!(
+                "The repository changed since round {} was captured. Read and submit the current snapshot before approving.",
+                round.number
+            )
+            .into());
+        }
         let note = note.map(str::trim).filter(|note| !note.is_empty());
         if let Some(note) = note {
             tx.execute(
@@ -880,6 +923,12 @@ fn insert_round(
             params![session, round_id],
         )?;
     }
+    if has_column(conn, "rounds", "snapshot_digest")? {
+        conn.execute(
+            "UPDATE rounds SET snapshot_digest = ?1 WHERE id = ?2",
+            params![snapshot.digest()?, round_id],
+        )?;
+    }
     let mut statement = conn.prepare(
         "INSERT INTO round_files (round_id, position, path, previous_path, change, patch, notice, before, after)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -898,6 +947,65 @@ fn insert_round(
         ])?;
     }
     Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    Ok(statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .iter()
+        .any(|name| name == column))
+}
+
+/// Older databases have all of the captured material, but not its digest.
+/// Fill it from that material before any caller can approve a round.
+fn backfill_snapshot_digests(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "rounds", "snapshot_digest")? {
+        return Ok(());
+    }
+    let mut statement = conn.prepare(
+        "SELECT r.id, v.repo_root, r.branch, r.head, r.base
+         FROM rounds r JOIN reviews v ON v.id = r.review_id
+         WHERE r.snapshot_digest IS NULL",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, root, branch, head, base) in rows {
+        let files = load_files(conn, id)?
+            .into_iter()
+            .map(|file| file.file)
+            .collect();
+        let snapshot = crate::snapshot::Snapshot {
+            root,
+            branch,
+            head,
+            base,
+            files,
+        };
+        conn.execute(
+            "UPDATE rounds SET snapshot_digest = ?1 WHERE id = ?2",
+            params![snapshot.digest()?, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn current_snapshot_digest(root: &str, base: &str) -> Result<Option<String>> {
+    let path = Path::new(root);
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(snapshot::capture(path, base)?.digest()?))
 }
 
 fn load_review(conn: &Connection, id: i64) -> Result<Review> {
@@ -933,7 +1041,14 @@ fn load_review(conn: &Connection, id: i64) -> Result<Review> {
     let (title, request, look_for, repo_root, agent, created_at, updated_at, closed_at) =
         row.ok_or_else(|| format!("Review #{id} does not exist."))?;
     let rounds = load_rounds(conn, id)?;
-    let status = Status::derive(closed_at, rounds.last().and_then(|round| round.verdict));
+    let mut status = Status::derive(closed_at, rounds.last().and_then(|round| round.verdict));
+    if status == Status::Approved
+        && let Some(round) = rounds.last()
+        && let Some(current) = current_snapshot_digest(&repo_root, &round.base)?
+        && round.snapshot_digest.as_deref() != Some(current.as_str())
+    {
+        status = Status::NeedsReview;
+    }
     Ok(Review {
         id,
         title,
@@ -950,11 +1065,17 @@ fn load_review(conn: &Connection, id: i64) -> Result<Review> {
 }
 
 fn load_rounds(conn: &Connection, review_id: i64) -> Result<Vec<RoundInfo>> {
-    let mut statement = conn.prepare(
+    let digest = if has_column(conn, "rounds", "snapshot_digest")? {
+        "r.snapshot_digest"
+    } else {
+        "NULL"
+    };
+    let mut statement = conn.prepare(&format!(
         "SELECT r.id, r.number, r.summary, r.base, r.head, r.branch, r.verdict, r.verdict_at,
-                r.submitted_at, (SELECT COUNT(*) FROM round_files f WHERE f.round_id = r.id)
-         FROM rounds r WHERE r.review_id = ?1 ORDER BY r.number",
-    )?;
+                    r.submitted_at, (SELECT COUNT(*) FROM round_files f WHERE f.round_id = r.id),
+                    {digest}
+             FROM rounds r WHERE r.review_id = ?1 ORDER BY r.number"
+    ))?;
     let rows = statement.query_map([review_id], |row| {
         Ok((
             (
@@ -970,6 +1091,7 @@ fn load_rounds(conn: &Connection, review_id: i64) -> Result<Vec<RoundInfo>> {
                 row.get(7)?,
                 row.get(8)?,
                 row.get(9)?,
+                row.get(10)?,
             ),
         ))
     })?;
@@ -977,7 +1099,7 @@ fn load_rounds(conn: &Connection, review_id: i64) -> Result<Vec<RoundInfo>> {
     for row in rows {
         let (
             (id, number, summary, base, head),
-            (branch, verdict, verdict_at, submitted_at, file_count),
+            (branch, verdict, verdict_at, submitted_at, file_count, snapshot_digest),
         ) = row?;
         rounds.push(RoundInfo {
             id,
@@ -990,6 +1112,7 @@ fn load_rounds(conn: &Connection, review_id: i64) -> Result<Vec<RoundInfo>> {
             verdict_at,
             submitted_at,
             file_count,
+            snapshot_digest,
         });
     }
     Ok(rounds)

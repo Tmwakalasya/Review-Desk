@@ -151,6 +151,15 @@ private struct RoundSection: View {
                 Spacer()
                 if review.rounds.count > 1 { roundPicker }
             }
+            if let digest = round.info.snapshotDigest {
+                let current = round.currentSnapshotDigest
+                let matches = current == digest
+                Label("Captured \(String(digest.prefix(12))) · Current \(String(current?.prefix(12) ?? "unavailable"))",
+                      systemImage: matches ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(matches ? Theme.tertiary : Theme.amber)
+                    .help(matches ? "The working tree matches this round's captured snapshot." : "The working tree differs from this round's captured snapshot; its approval is stale.")
+            }
             if let summary = round.info.summary {
                 Text(summary)
                     .font(.system(size: 12.5))
