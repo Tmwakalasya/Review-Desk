@@ -70,7 +70,8 @@ fn exposes_only_agent_tools_and_rejects_unknown_fields() {
             "review.submit",
             "review.status",
             "review.feedback",
-            "review.resubmit"
+            "review.resubmit",
+            "review.evidence"
         ]
     );
     assert!(!names.iter().any(|name| name.contains("approve")));
@@ -99,6 +100,27 @@ fn submit_is_allowlisted_and_idempotent_and_resubmit_requires_expected_round() {
         responses[1]["result"]["structuredContent"]["review_id"],
         review_id
     );
+    let digest = responses[0]["result"]["structuredContent"]["snapshot_digest"]
+        .as_str()
+        .unwrap();
+    let evidence = json!({
+        "jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"review.evidence","arguments":{
+            "review_id":review_id,"repo_root":repo.0,"round":1,"digest":digest,
+            "provider":"cargo","check":"cargo test","result":"passed",
+            "started_at":100,"finished_at":110,"provenance":"agent_reported",
+            "run_id":"run-1","idempotency_key":"evidence-1"
+        }}
+    });
+    let evidence_response = call(&mut server, &[evidence.clone(), evidence])[0].clone();
+    assert_eq!(
+        evidence_response["result"]["structuredContent"]["verified"],
+        false
+    );
+    assert_eq!(
+        evidence_response["result"]["structuredContent"]["provenance"],
+        "agent_reported"
+    );
 
     repo.write("change.txt", "second change\n");
     let resubmit = json!({
@@ -110,6 +132,18 @@ fn submit_is_allowlisted_and_idempotent_and_resubmit_requires_expected_round() {
     });
     let response = call(&mut server, &[resubmit])[0].clone();
     assert_eq!(response["result"]["structuredContent"]["round"], 2);
+
+    let status = call(
+        &mut server,
+        &[json!({
+            "jsonrpc":"2.0","id":5,"method":"tools/call",
+            "params":{"name":"review.status","arguments":{"review_id":review_id,"repo_root":repo.0,"round":1}}
+        })],
+    )[0].clone();
+    assert_eq!(
+        status["result"]["structuredContent"]["round"]["evidence"][0]["stale"],
+        true
+    );
 
     repo.write("change.txt", "third change\n");
     let stale = call(

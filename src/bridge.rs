@@ -1,7 +1,9 @@
 //! The Mac app's way into the core: one C function that takes a JSON request
 //! and returns a JSON response. Every type the app reads is already `Serialize`,
 //! so the bridge stays small and all review logic stays in Rust.
-use crate::store::{NewComment, Side, Store, Verdict, default_path};
+use crate::store::{
+    EvidenceProvenance, NewComment, NewEvidence, Side, Store, Verdict, default_path,
+};
 use crate::{AGENT_GUIDE, Result, interdiff};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +43,20 @@ enum Request {
     Round {
         id: i64,
         number: Option<i64>,
+    },
+    Evidence {
+        review_id: i64,
+        round: i64,
+        digest: String,
+        provider: String,
+        #[serde(rename = "check")]
+        check_name: String,
+        result: String,
+        started_at: i64,
+        finished_at: i64,
+        #[serde(default)]
+        provenance: Option<EvidenceProvenance>,
+        run_id: Option<String>,
     },
     Interdiff {
         id: i64,
@@ -130,6 +146,36 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
         Request::List { all } => serde_json::to_value(store.list(all)?)?,
         Request::Review { id } => serde_json::to_value(store.review(id)?)?,
         Request::Round { id, number } => serde_json::to_value(store.round(id, number)?)?,
+        Request::Evidence {
+            review_id,
+            round,
+            digest,
+            provider,
+            check_name,
+            result,
+            started_at,
+            finished_at,
+            provenance,
+            run_id,
+        } => {
+            if provenance.is_some_and(|value| value != EvidenceProvenance::AgentReported) {
+                return Err("Only agent_reported evidence can be submitted through the local bridge; it remains unverified.".into());
+            }
+            let id = store.add_agent_evidence(
+                review_id,
+                round,
+                &NewEvidence {
+                    digest: &digest,
+                    provider: &provider,
+                    check_name: &check_name,
+                    result: &result,
+                    started_at,
+                    finished_at,
+                    run_id: run_id.as_deref(),
+                },
+            )?;
+            json!({"evidence_id": id, "verified": false})
+        }
         Request::Interdiff { id, number } => {
             if number <= 1 {
                 return Err(format!("Round {number} has no earlier round.").into());

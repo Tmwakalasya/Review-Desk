@@ -5,7 +5,7 @@
 use crate::Result;
 use crate::feedback;
 use crate::snapshot;
-use crate::store::{NewReview, Store};
+use crate::store::{NewEvidence, NewReview, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -83,6 +83,25 @@ struct ResubmitArgs {
     idempotency_key: String,
     #[serde(default)]
     base: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceArgs {
+    review_id: i64,
+    repo_root: String,
+    round: i64,
+    digest: String,
+    provider: String,
+    #[serde(rename = "check")]
+    check_name: String,
+    result: String,
+    started_at: i64,
+    finished_at: i64,
+    provenance: String,
+    #[serde(default)]
+    run_id: Option<String>,
+    idempotency_key: String,
 }
 
 impl Server {
@@ -198,6 +217,7 @@ impl Server {
             "review.status" => self.status(arguments, deadline),
             "review.feedback" => self.feedback(arguments, deadline),
             "review.resubmit" => self.resubmit(arguments, deadline),
+            "review.evidence" => self.evidence(arguments, deadline),
             _ => Err((-32602, format!("Unknown MCP tool {:?}", params.name))),
         };
         match output {
@@ -345,6 +365,55 @@ impl Server {
         Ok(output)
     }
 
+    fn evidence(
+        &mut self,
+        arguments: Value,
+        deadline: Instant,
+    ) -> std::result::Result<Value, (i64, String)> {
+        check_deadline(deadline)?;
+        let args: EvidenceArgs = from_value(Some(arguments.clone()), "review.evidence arguments")?;
+        if args.provenance != "agent_reported" {
+            return Err((
+                -32602,
+                "Agent evidence must use provenance agent_reported and is always unverified".into(),
+            ));
+        }
+        let key = require_key(&args.idempotency_key)?;
+        let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
+        if let Some(replay) = self.replay(&key, &fingerprint)? {
+            return Ok(replay);
+        }
+        let root = self.allowed_root(&args.repo_root)?;
+        let mut store = Store::open(&self.config.database).map_err(internal)?;
+        let review = store.review(args.review_id).map_err(internal)?;
+        ensure_review_root(&review.repo_root, &root)?;
+        let id = store
+            .add_agent_evidence(
+                args.review_id,
+                args.round,
+                &NewEvidence {
+                    digest: &args.digest,
+                    provider: &args.provider,
+                    check_name: &args.check_name,
+                    result: &args.result,
+                    started_at: args.started_at,
+                    finished_at: args.finished_at,
+                    run_id: args.run_id.as_deref(),
+                },
+            )
+            .map_err(internal)?;
+        check_deadline(deadline)?;
+        let output = json!({
+            "evidence_id": id,
+            "review_id": args.review_id,
+            "round": args.round,
+            "verified": false,
+            "provenance": "agent_reported"
+        });
+        self.remember(key, fingerprint, output.clone())?;
+        Ok(output)
+    }
+
     fn allowed_root(&self, requested: &str) -> std::result::Result<PathBuf, (i64, String)> {
         let root = snapshot::repository_root(Path::new(requested)).map_err(internal)?;
         if self
@@ -460,6 +529,22 @@ fn tool_definitions() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "review.evidence",
+            "Record an agent-reported check; it is always visibly unverified.",
+            json!({
+                "type": "object", "additionalProperties": false,
+                "required": ["review_id", "repo_root", "round", "digest", "provider", "check", "result", "started_at", "finished_at", "provenance", "idempotency_key"],
+                "properties": {
+                    "review_id": {"type": "integer", "minimum": 1}, "repo_root": {"type": "string"},
+                    "round": {"type": "integer", "minimum": 1}, "digest": {"type": "string", "minLength": 1},
+                    "provider": {"type": "string", "minLength": 1}, "check": {"type": "string", "minLength": 1},
+                    "result": {"type": "string", "minLength": 1}, "started_at": {"type": "integer", "minimum": 0},
+                    "finished_at": {"type": "integer", "minimum": 0}, "provenance": {"type": "string", "enum": ["agent_reported"]},
+                    "run_id": {"type": "string"}, "idempotency_key": {"type": "string", "minLength": 1}
+                }
+            }),
+        ),
     ]
 }
 
@@ -532,6 +617,6 @@ fn completed_write(params: &Option<Value>) -> bool {
             .as_ref()
             .and_then(|params| params.get("name"))
             .and_then(Value::as_str),
-        Some("review.submit" | "review.resubmit")
+        Some("review.submit" | "review.resubmit" | "review.evidence")
     )
 }

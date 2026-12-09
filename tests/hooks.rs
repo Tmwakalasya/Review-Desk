@@ -546,8 +546,7 @@ fn version_one_databases_are_upgraded_and_then_record_sessions() {
     };
     assert_eq!(version(&desk.db), 1);
     desk.resubmit("1", "three\n", Some("session-a"));
-    assert_eq!(version(&desk.db), 3);
-    assert_eq!(review_desk::store::SCHEMA_VERSION, 3);
+    assert_eq!(version(&desk.db), review_desk::store::SCHEMA_VERSION);
     assert!(desk.stop("session-a").is_some());
     let upgraded = Store::open(&desk.db).unwrap();
     let mut upgraded_round = serde_json::to_value(upgraded.round(1, Some(1)).unwrap()).unwrap();
