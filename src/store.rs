@@ -47,25 +47,6 @@ const MIGRATIONS: &[&str] = &[
         verified INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX evidence_by_round ON evidence(round_id);",
-    // 5: opt-in, metadata-only local metrics.
-    "CREATE TABLE metrics_settings (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
-        updated_at INTEGER NOT NULL
-    );
-    INSERT INTO metrics_settings (id, enabled, updated_at) VALUES (1, 0, 0);
-    CREATE TABLE metrics_events (
-        id INTEGER PRIMARY KEY,
-        event TEXT NOT NULL CHECK (event IN (
-            'activation', 'review_started', 'round_submitted',
-            'review_approved', 'review_changes_requested', 'review_closed',
-            'command_failed'
-        )),
-        occurred_at INTEGER NOT NULL,
-        app_version TEXT NOT NULL,
-        platform TEXT NOT NULL
-    );
-    CREATE INDEX metrics_events_by_time ON metrics_events(occurred_at);",
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -353,6 +334,40 @@ pub struct ReviewSummary {
     pub updated_at: i64,
 }
 
+/// Versioned, machine-readable export of one complete review and its rounds.
+/// The export contains captured source and comments and should be handled as
+/// sensitive data.
+#[derive(Debug, Serialize)]
+pub struct ReviewExport {
+    pub format: &'static str,
+    pub version: u32,
+    pub exported_at: i64,
+    pub review: Review,
+    pub rounds: Vec<Round>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DeleteVerification {
+    pub scope: DeleteScope,
+    pub deleted_reviews: i64,
+    pub deleted_rounds: i64,
+    pub deleted_files: i64,
+    pub deleted_comments: i64,
+    pub deleted_evidence: i64,
+    pub remaining_reviews: i64,
+    pub remaining_rounds: i64,
+    pub remaining_files: i64,
+    pub remaining_comments: i64,
+    pub remaining_evidence: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteScope {
+    Review,
+    AllReviews,
+}
+
 /// `REVIEW_DESK_DB` if set, otherwise the platform's application data folder.
 pub fn default_path() -> Result<PathBuf> {
     resolve_default_path(
@@ -483,8 +498,6 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         insert_round(&tx, id, 1, new.summary, new.session, snapshot, now)?;
-        crate::metrics::record_activation(&tx, now)?;
-        crate::metrics::record_event(&tx, crate::metrics::Event::ReviewStarted, now)?;
         tx.commit()?;
         Ok(id)
     }
@@ -545,7 +558,6 @@ impl Store {
         }
         let number = latest.number + 1;
         insert_round(&tx, review_id, number, summary, session, snapshot, now)?;
-        crate::metrics::record_event(&tx, crate::metrics::Event::RoundSubmitted, now)?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(number)
@@ -553,6 +565,80 @@ impl Store {
 
     pub fn review(&self, id: i64) -> Result<Review> {
         load_review(&self.conn, id)
+    }
+
+    /// Export all stored data belonging to one review. This is a read-only
+    /// operation and never changes approval, verdict, or audit state.
+    pub fn export_review(&self, id: i64) -> Result<ReviewExport> {
+        let review = self.review(id)?;
+        let rounds = review
+            .rounds
+            .iter()
+            .map(|round| self.round(id, Some(round.number)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ReviewExport {
+            format: "review-desk.review-export",
+            version: 1,
+            exported_at: now()?,
+            review,
+            rounds,
+        })
+    }
+
+    /// Permanently delete one review and verify that its cascaded rows are
+    /// gone after the transaction commits.
+    pub fn delete_review(&mut self, id: i64) -> Result<DeleteVerification> {
+        self.delete_scope(DeleteScope::Review, Some(id))
+    }
+
+    /// Permanently delete every review and verify the database has no review
+    /// rows or dependent captured data left.
+    pub fn delete_all_reviews(&mut self) -> Result<DeleteVerification> {
+        self.delete_scope(DeleteScope::AllReviews, None)
+    }
+
+    fn delete_scope(&mut self, scope: DeleteScope, id: Option<i64>) -> Result<DeleteVerification> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = counts(&tx, id)?;
+        if before.reviews == 0 {
+            return Err(match id {
+                Some(id) => format!("Review #{id} does not exist.").into(),
+                None => "There are no reviews to delete.".into(),
+            });
+        }
+        match id {
+            Some(id) => {
+                tx.execute("DELETE FROM reviews WHERE id = ?1", [id])?;
+            }
+            None => {
+                tx.execute("DELETE FROM reviews", [])?;
+            }
+        }
+        tx.commit()?;
+
+        let after = counts(&self.conn, id)?;
+        if after != Counts::default() {
+            return Err(format!(
+                "Delete verification failed: {} review rows and dependent rows remain.",
+                after.reviews
+            )
+            .into());
+        }
+        Ok(DeleteVerification {
+            scope,
+            deleted_reviews: before.reviews,
+            deleted_rounds: before.rounds,
+            deleted_files: before.files,
+            deleted_comments: before.comments,
+            deleted_evidence: before.evidence,
+            remaining_reviews: after.reviews,
+            remaining_rounds: after.rounds,
+            remaining_files: after.files,
+            remaining_comments: after.comments,
+            remaining_evidence: after.evidence,
+        })
     }
 
     /// Open reviews whose latest round `session` submitted: the work that
@@ -822,14 +908,6 @@ impl Store {
             )
             .into());
         }
-        crate::metrics::record_event(
-            &tx,
-            match verdict {
-                Verdict::Approved => crate::metrics::Event::ReviewApproved,
-                Verdict::ChangesRequested => crate::metrics::Event::ReviewChangesRequested,
-            },
-            now,
-        )?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
         Ok(())
@@ -897,29 +975,67 @@ impl Store {
         if changed == 0 {
             return Err(format!("Review #{review_id} does not exist.").into());
         }
-        crate::metrics::record_event(&self.conn, crate::metrics::Event::ReviewClosed, now)?;
         Ok(())
     }
+}
 
-    pub fn metrics_status(&self) -> Result<crate::metrics::Status> {
-        crate::metrics::status(&self.conn)
-    }
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Counts {
+    reviews: i64,
+    rounds: i64,
+    files: i64,
+    comments: i64,
+    evidence: i64,
+}
 
-    pub fn enable_metrics(&mut self) -> Result<()> {
-        crate::metrics::set_enabled(&self.conn, true, now()?)
-    }
+fn counts(conn: &Connection, id: Option<i64>) -> Result<Counts> {
+    let where_review = id.map_or_else(|| "".to_owned(), |_| " WHERE review_id = ?1".to_owned());
+    let review_count: i64 = match id {
+        Some(id) => conn.query_row("SELECT COUNT(*) FROM reviews WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?,
+        None => conn.query_row("SELECT COUNT(*) FROM reviews", [], |row| row.get(0))?,
+    };
+    let round_count = count_dependent(
+        conn,
+        &format!("SELECT COUNT(*) FROM rounds{where_review}"),
+        id,
+    )?;
+    let file_count = count_dependent(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM round_files WHERE round_id IN (SELECT id FROM rounds{where_review})"
+        ),
+        id,
+    )?;
+    let comment_count = count_dependent(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM comments WHERE round_id IN (SELECT id FROM rounds{where_review})"
+        ),
+        id,
+    )?;
+    let evidence_count = count_dependent(
+        conn,
+        &format!(
+            "SELECT COUNT(*) FROM evidence WHERE round_id IN (SELECT id FROM rounds{where_review})"
+        ),
+        id,
+    )?;
+    Ok(Counts {
+        reviews: review_count,
+        rounds: round_count,
+        files: file_count,
+        comments: comment_count,
+        evidence: evidence_count,
+    })
+}
 
-    pub fn disable_metrics(&mut self) -> Result<()> {
-        crate::metrics::set_enabled(&self.conn, false, now()?)
-    }
-
-    pub fn delete_metrics(&mut self) -> Result<()> {
-        crate::metrics::delete(&self.conn)
-    }
-
-    pub fn record_metric_failure(&mut self) -> Result<()> {
-        crate::metrics::record_event(&self.conn, crate::metrics::Event::CommandFailed, now()?)
-    }
+fn count_dependent(conn: &Connection, sql: &str, id: Option<i64>) -> Result<i64> {
+    Ok(match id {
+        Some(id) => conn.query_row(sql, [id], |row| row.get(0))?,
+        None => conn.query_row(sql, [], |row| row.get(0))?,
+    })
 }
 
 fn too_new(path: &Path, found: i64, current: i64) -> String {
