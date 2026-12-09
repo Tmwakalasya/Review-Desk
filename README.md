@@ -294,6 +294,9 @@ One SQLite file shared by the CLI, agents, and the Mac app:
 `~/Library/Application Support/Review Desk/reviews.db`, or `REVIEW_DESK_DB`.
 `review-desk db` prints the path. It contains source code from submitted changes.
 
+See the [privacy and local-data guide](docs/privacy.md), [security policy](SECURITY.md),
+and [support guide](docs/support.md) for storage, uninstall, network, and contact details.
+
 ## Contributing and checks
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, development data, and the review
