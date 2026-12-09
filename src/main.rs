@@ -35,7 +35,8 @@ For reviewers
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
-       [--command PATH] [--allow-claude] [--require-approval]
+       [--command PATH] [--allow-claude] [--require-approval] [--mcp]
+       [--remove-mcp]
                                Set up agent instructions (permissions are opt-in).
                                --require-approval adds Claude Code hooks that keep
                                a session from finishing until its review is approved
@@ -114,6 +115,8 @@ fn run() -> Result<u8> {
                 "--json",
                 "--allow-claude",
                 "--require-approval",
+                "--mcp",
+                "--remove-mcp",
             ],
         )?)?,
         "hook" => run_hook(rest)?,
@@ -783,15 +786,18 @@ fn write_report(args: &Args) -> Result<()> {
 
 fn setup(args: &Args) -> Result<()> {
     if !args.positional.is_empty() {
-        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json] [--allow-claude] [--require-approval]".into());
+        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json] [--allow-claude] [--require-approval] [--mcp] [--remove-mcp]".into());
     }
-    let plan = review_desk::init::preview_with_hooks(
+    let mcp = args.has("--mcp") || args.has("--remove-mcp");
+    let plan = review_desk::init::preview_with_mcp(
         Path::new(args.one("--repo")?.unwrap_or(".")),
         review_desk::init::Agent::parse(args.one("--agent")?.unwrap_or("both"))?,
         args.one("--command")?.unwrap_or("review-desk"),
         args.has("--allow-claude"),
         args.has("--require-approval"),
         None,
+        mcp,
+        args.has("--remove-mcp"),
     )?;
     if !args.has("--preview") {
         review_desk::init::apply(&plan)?;

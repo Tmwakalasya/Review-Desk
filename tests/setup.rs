@@ -238,6 +238,110 @@ fn app_generated_command_submits_to_the_same_inbox_even_without_agent_environmen
 }
 
 #[test]
+fn mcp_preview_is_exact_repeatable_and_removes_only_review_desk_entry() {
+    let repo = Repository::new();
+    let config = repo.0.join(".mcp.json");
+    fs::write(
+        &config,
+        r#"{"mcpServers":{"other":{"command":"other"}},"name":"keep"}
+"#,
+    )
+    .unwrap();
+    let command = env!("CARGO_BIN_EXE_review-desk");
+    let plan = init::preview_with_mcp(
+        &repo.0,
+        Agent::Claude,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        plan.steps
+            .iter()
+            .any(|step| step.path.ends_with(".mcp.json")),
+        "paths: {:?}",
+        plan.steps.iter().map(|step| &step.path).collect::<Vec<_>>()
+    );
+    assert!(fs::read_to_string(&config).unwrap().contains("\"other\""));
+    init::apply(&plan).unwrap();
+    let installed = fs::read_to_string(&config).unwrap();
+    assert!(installed.contains("\"review-desk\""));
+    assert!(installed.contains("\"other\""));
+    let again = init::preview_with_mcp(
+        &repo.0,
+        Agent::Claude,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        again.steps.iter().all(|step| step.after.is_none()),
+        "steps: {:?}",
+        again.steps
+    );
+    let remove = init::preview_with_mcp(
+        &repo.0,
+        Agent::Claude,
+        command,
+        false,
+        false,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    init::apply(&remove).unwrap();
+    let removed = fs::read_to_string(&config).unwrap();
+    assert!(!removed.contains("\"review-desk\""));
+    assert!(removed.contains("\"other\""));
+    assert!(removed.contains("\"name\""));
+}
+
+#[test]
+fn mcp_setup_does_not_overwrite_or_remove_a_foreign_review_desk_entry() {
+    let repo = Repository::new();
+    let config = repo.0.join(".mcp.json");
+    fs::write(
+        &config,
+        r#"{"mcpServers":{"review-desk":{"command":"user-owned","args":[]}}}
+"#,
+    )
+    .unwrap();
+    let command = env!("CARGO_BIN_EXE_review-desk");
+    let install = init::preview_with_mcp(
+        &repo.0,
+        Agent::Claude,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    );
+    assert!(install.is_err());
+    let remove = init::preview_with_mcp(
+        &repo.0,
+        Agent::Claude,
+        command,
+        false,
+        false,
+        None,
+        true,
+        true,
+    );
+    assert!(remove.is_err());
+    assert!(fs::read_to_string(config).unwrap().contains("user-owned"));
+}
+
+#[test]
 fn claude_permissions_are_opt_in_and_bad_settings_prevent_all_writes() {
     let repo = Repository::new();
     let settings = repo.0.join("settings");
