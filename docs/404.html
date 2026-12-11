@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#ffffff">
+  <script>
+    try {
+      const saved = localStorage.getItem("rd-theme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+        document.querySelector('meta[name="theme-color"]').content = saved === "dark" ? "#08090a" : "#ffffff";
+      }
+    } catch {}
+  </script>
+  <title>Page not found — Review Desk</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" type="image/png" href="/assets/icon-64.png">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    .not-found {
+      min-block-size: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 32px;
+      text-align: center;
+    }
+    .not-found-card {
+      position: relative;
+      max-inline-size: 460px;
+      padding: 40px 32px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 12px;
+      overflow: clip;
+      background: var(--surface);
+      box-shadow: var(--stage-shadow);
+    }
+    .not-found-card::before {
+      content: "";
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline: 0;
+      block-size: 1px;
+      background: var(--specular);
+      pointer-events: none;
+    }
+    .not-found-code {
+      margin: 0 0 12px;
+      color: var(--accent-text);
+      font: 500 13px/1.4 var(--mono);
+      letter-spacing: 0.08em;
+    }
+    .not-found-card h1 {
+      font-size: clamp(28px, 4vw, 38px);
+      max-inline-size: none;
+    }
+    .not-found-card p {
+      margin: 14px 0 28px;
+      color: var(--ink-2);
+    }
+  </style>
+</head>
+<body>
+  <main class="not-found">
+    <div class="not-found-card">
+      <p class="not-found-code">ERROR 404</p>
+      <h1>Page not found.</h1>
+      <p>The page you requested doesn't exist on Review Desk.</p>
+      <a class="btn btn-primary btn-lg" href="/">Back to review-desk.io</a>
+    </div>
+  </main>
+</body>
+</html>
