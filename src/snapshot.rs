@@ -74,25 +74,27 @@ pub struct FileChange {
     pub after: Option<String>,
 }
 
+/// Added and removed line counts, read from a unified diff patch's hunks.
+pub fn patch_line_stats(patch: &str) -> (usize, usize) {
+    let (mut added, mut removed, mut in_hunk) = (0, 0, false);
+    for text in patch.lines() {
+        if text.starts_with("@@ ") {
+            in_hunk = true;
+        } else if text.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if in_hunk && text.starts_with('+') {
+            added += 1;
+        } else if in_hunk && text.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
 impl FileChange {
     /// Added and removed line counts, read from the patch's hunks.
     pub fn line_stats(&self) -> (usize, usize) {
-        let Some(patch) = &self.patch else {
-            return (0, 0);
-        };
-        let (mut added, mut removed, mut in_hunk) = (0, 0, false);
-        for text in patch.lines() {
-            if text.starts_with("@@ ") {
-                in_hunk = true;
-            } else if text.starts_with("diff --git ") {
-                in_hunk = false;
-            } else if in_hunk && text.starts_with('+') {
-                added += 1;
-            } else if in_hunk && text.starts_with('-') {
-                removed += 1;
-            }
-        }
-        (added, removed)
+        self.patch.as_deref().map_or((0, 0), patch_line_stats)
     }
 }
 

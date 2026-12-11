@@ -34,6 +34,7 @@ fn database(repo: &Repository) -> std::path::PathBuf {
             &NewComment {
                 path: Some("draft.txt"),
                 line: Some((1, Side::New)),
+                end_line: None,
                 body: "Check the new text",
             },
         )

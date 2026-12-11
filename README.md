@@ -18,7 +18,7 @@ answer to: what changed, what evidence supports it, and who approved it?
 
 ### Product status
 
-- **macOS:** v0.7.0 release candidate; signed and notarized release pending publication
+- **macOS:** v0.8.0 release candidate; signed and notarized release pending publication
 - **Windows:** development preview; not yet a supported release
 - **Core, CLI, local review loop, and MCP:** free and MIT-licensed
 - **Commercial direction:** evidence, enforcement, team workflows, hosting, and support
@@ -64,7 +64,7 @@ Pricing and hosted services are not part of this release.
 
 ## Install
 
-**Download:** the [v0.7.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.7.0)
+**Download:** the [v0.8.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
 has the signed app and `review-desk` command for Apple silicon Macs (macOS 15+).
 Windows installers are not yet published.
 The app is signed with Developer ID and notarized by Apple.
@@ -93,7 +93,7 @@ cargo install --path . --locked # optional: put review-desk on PATH
 
 ## Guided setup
 
-The v0.7.0 app includes a first-run welcome screen and a guided project setup.
+The v0.8.0 app includes a first-run welcome screen and a guided project setup.
 
 - **Try a sample review** walks through reading a diff, adding a comment,
   requesting changes, comparing a simulated second round, and approving it.
@@ -201,11 +201,12 @@ shown as unverified; evidence from an earlier round is shown as stale after a
 resubmission. The Mac app and `review-desk show` display these records.
 
 **Upgrading from earlier versions:** the first database open upgrades it to
-schema v5 to record session ownership, snapshot digests, check evidence, and
-local opt-in metrics. Review Desk keeps a versioned backup alongside the
-database before upgrading; existing reviews, rounds, comments, and captured
-files are preserved. Older app/CLI versions cannot open a v5 database, so update
-both together. Project setup uses the CLI bundled inside the app.
+schema v6 to record session ownership, snapshot digests, check evidence, local
+opt-in metrics, and multi-line comment ranges. Review Desk keeps a versioned
+backup alongside the database before upgrading; existing reviews, rounds,
+comments, and captured files are preserved. Older app/CLI versions cannot open
+a v6 database, so update both together. Project setup uses the CLI bundled
+inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
@@ -254,17 +255,24 @@ These controls work for both full diffs and comparisons between review rounds.
 Three columns: the inbox (grouped by who has to act next), the review (request,
 what to look for, the agent's summary, rounds, files), and the diff.
 
-- Hover a line and click **+** to comment on it; comments appear under the line.
+- Hover a line and click **+** to comment on it, or **Shift-click** another line
+  to comment on a multi-line range; comments appear beneath the commented lines.
+- Press **⌘F** to search within the diff, jump between hunks with **⌥⌘↓ / ⌥⌘↑**,
+  and expand auto-collapsed lockfiles or generated files on demand.
 - From round 2 on, **Only changes since round N** shows just the agent's new
   work, with your earlier comments placed next to the code they were about.
 - **Request changes** sends your comments to the agent; **Approve** accepts the
   round. Agents that are waiting pick the decision up within seconds.
+- Right-click a review in the inbox (or use **Review → Delete Review…**) to
+  permanently delete a review from your local database.
 - The app checks the database every two seconds, so new submissions appear on
   their own.
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘] / ⌘[ | Next / previous file |
+| ⌥⌘↓ / ⌥⌘↑ | Next / previous hunk |
+| ⌘F | Find in diff |
 | ⇧⌘V | Mark file viewed |
 | ⇧⌘I | Only changes since last round |
 | ⇧⌘C | Comment on file |

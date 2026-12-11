@@ -1,6 +1,6 @@
 # Privacy and local data
 
-This page describes the Review Desk v0.7.0 implementation and release metadata.
+This page describes the Review Desk v0.8.0 implementation and release metadata.
 Review Desk is local-first: reviews are stored in a local SQLite database and
 the review loop does not require an account or Review Desk server.
 
@@ -33,7 +33,7 @@ The export includes review metadata, every round, captured file text and
 patches, comments, and evidence. It is sensitive and is created without
 overwriting an existing file. Without `--output`, JSON is written to stdout.
 
-Deletion of stored review data is intentionally not exposed through the agent-reachable CLI. A future human-controlled review surface must authorize it; until then, retain the database or remove it through the host operating system with the same backup/WAL caveats below.
+Deletion of stored review data is intentionally not exposed through the agent-reachable CLI or MCP server. In the Mac and Windows desktop apps, a human reviewer can permanently delete an individual review through the confirmed **Delete Review…** action (which cascades rounds, captured files, comments, and evidence in SQLite); for full database removal, use the host operating system with the backup/WAL caveats below.
 
 This is logical database deletion, not a forensic secure-erase guarantee.
 SQLite upgrade backups (`reviews.db.v*.backup`), WAL/journal sidecars,
@@ -66,7 +66,7 @@ The OS-managed on-disk location of those preferences is **UNVERIFIED** here.
 
 ## Uninstall and deletion
 
-The v0.7.0 macOS release is a zip containing an app and CLI; the repository has
+The v0.8.0 macOS release is a zip containing an app and CLI; the repository has
 no dedicated uninstaller. Moving `Review Desk.app` to the Trash removes the app
 bundle only. It does not remove the default database, a database selected with
 `REVIEW_DESK_DB`, reports, a CLI copied to `~/.local/bin`, repository instruction
@@ -105,7 +105,7 @@ Use `review-desk metrics status` to inspect the setting and count,
 Metrics are automatically pruned after 90 days. Disabling does not delete
 existing metrics; use the explicit delete command for that.
 
-The inspected v0.7.0 source contains no Review Desk network client, automatic
+The inspected v0.8.0 source contains no Review Desk network client, automatic
 upload path, or update-check implementation. The shipped binary's behavior is
 **UNVERIFIED** beyond that source review for:
 

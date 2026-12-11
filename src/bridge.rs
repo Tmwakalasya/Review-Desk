@@ -70,6 +70,8 @@ enum Request {
         round: i64,
         path: Option<String>,
         line: Option<i64>,
+        #[serde(default)]
+        end_line: Option<i64>,
         side: Option<Side>,
         body: String,
     },
@@ -91,6 +93,10 @@ enum Request {
         viewed: bool,
     },
     Close {
+        id: i64,
+    },
+    #[serde(rename = "delete_review")]
+    DeleteReview {
         id: i64,
     },
     Guide,
@@ -196,6 +202,7 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             round,
             path,
             line,
+            end_line,
             side,
             body,
         } => {
@@ -206,6 +213,7 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
                 &NewComment {
                     path: path.as_deref(),
                     line,
+                    end_line,
                     body: &body,
                 },
             )?;
@@ -237,6 +245,7 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             store.close(id)?;
             json!({})
         }
+        Request::DeleteReview { id } => serde_json::to_value(store.delete_review(id)?)?,
         Request::Guide
         | Request::DbPath
         | Request::SetupPreview { .. }

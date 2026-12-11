@@ -9,6 +9,7 @@ struct Draft: Equatable {
     var round: Int64
     var path: String?
     var line: Int64?
+    var endLine: Int64? = nil
     var side: Side?
     var text = ""
 }
@@ -43,11 +44,11 @@ struct FileContext {
                     before: beforeText, after: afterText)
     }
 
-    func commentRow(side: Side?, line: Int64, rows: [DiffRow]) -> Int? {
+    func commentRow(side: Side?, line: Int64, endLine: Int64? = nil, rows: [DiffRow]) -> Int? {
         // A current-round old-side comment names the BASE file, not the
         // previous round shown on the left of a round comparison.
         guard side != .old || interdiffKind == nil else { return nil }
-        return DiffParser.rowIndex(side: side, line: line, rows: rows)
+        return DiffParser.anchorRowIndex(side: side, line: line, endLine: endLine, rows: rows)
     }
 }
 
@@ -81,6 +82,10 @@ final class AppModel {
     var draft: Draft?
     var toast: Toast?
     var loaded = false
+    var searchRequestToken: Int = 0
+    var hunkJumpToken: Int = 0
+    var hunkJumpDelta: Int = 0
+    var pendingDeleteReview: ReviewSummary? = nil
 
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var lastRevision: String?
@@ -326,6 +331,17 @@ final class AppModel {
         selectFile(paths[min(max(index + offset, 0), paths.count - 1)])
     }
 
+    func requestDiffSearch() {
+        guard currentFile != nil else { return }
+        searchRequestToken += 1
+    }
+
+    func moveHunk(by delta: Int) {
+        guard currentFile != nil else { return }
+        hunkJumpDelta = delta
+        hunkJumpToken += 1
+    }
+
     // MARK: Actions
 
     func toggleViewed(_ path: String) {
@@ -337,6 +353,7 @@ final class AppModel {
             let _: Nothing = try call(
                 ["op": "viewed", "id": id, "round": shownRound, "path": path, "viewed": viewed])
             round?.files[index].viewed = viewed
+            refreshList()
         } catch {
             show(error)
         }
@@ -346,11 +363,72 @@ final class AppModel {
         if let selectedFile { toggleViewed(selectedFile) }
     }
 
-    func startComment(path: String?, line: Int64? = nil, side: Side? = nil, text: String = "") {
+    func startComment(path: String?, line: Int64? = nil, endLine: Int64? = nil, side: Side? = nil, text: String = "") {
         guard canComment else { return }
         guard let number = round?.info.number else { return }
         guard !protectDraft() else { return }
-        draft = Draft(round: number, path: path, line: line, side: side, text: text)
+        if let line, let endLine {
+            let low = min(line, endLine)
+            let high = max(line, endLine)
+            draft = Draft(round: number, path: path, line: low, endLine: high > low ? high : nil, side: side, text: text)
+        } else {
+            draft = Draft(round: number, path: path, line: line, endLine: nil, side: side, text: text)
+        }
+    }
+
+    @discardableResult
+    func extendCommentRange(path: String, line: Int64, side: Side) -> Bool {
+        guard canComment,
+              var current = draft,
+              current.path == path,
+              let existingStart = current.line,
+              (current.side ?? .new) == side
+        else { return false }
+        let existingEnd = current.endLine ?? existingStart
+        let newStart = min(existingStart, line)
+        let newEnd = max(existingEnd, line)
+        current.line = newStart
+        current.endLine = newEnd > newStart ? newEnd : nil
+        draft = current
+        return true
+    }
+
+    func selectCommentLine(path: String, line: Int64, side: Side, extendRange: Bool) {
+        if extendRange, extendCommentRange(path: path, line: line, side: side) {
+            return
+        }
+        startComment(path: path, line: line, side: side)
+    }
+
+    var draftMaxLine: Int64? {
+        guard let draft, let path = draft.path, let start = draft.line else { return nil }
+        let side = draft.side ?? .new
+        if let file = round?.files.first(where: { $0.path == path }) {
+            let text = side == .old ? file.before : file.after
+            if let text {
+                let count = Self.lineCount(of: text)
+                if count >= start { return count }
+            }
+            let patchMax = DiffParser.rows(file.patch).compactMap { side == .old ? $0.old : $0.new }.max()
+            if let patchMax, patchMax >= start { return patchMax }
+        }
+        return max(start, draft.endLine ?? start)
+    }
+
+    func adjustDraftEndLine(by delta: Int64) {
+        guard var current = draft, let start = current.line else { return }
+        let maxLine = draftMaxLine ?? max(start, current.endLine ?? start)
+        let currentEnd = current.endLine ?? start
+        let candidate = min(max(currentEnd + delta, start), maxLine)
+        current.endLine = candidate > start ? candidate : nil
+        draft = current
+    }
+
+    private static func lineCount(of text: String) -> Int64 {
+        guard !text.isEmpty else { return 0 }
+        var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        return Int64(lines.count)
     }
 
     func submitDraft() {
@@ -359,6 +437,9 @@ final class AppModel {
         if let path = draft.path { request["path"] = path }
         if let line = draft.line {
             request["line"] = line
+            if let endLine = draft.endLine, endLine > line {
+                request["end_line"] = endLine
+            }
             request["side"] = (draft.side ?? .new).rawValue
         }
         do {
@@ -366,6 +447,53 @@ final class AppModel {
             self.draft = nil
             reload(keepPosition: true)
             refreshList()
+        } catch {
+            show(error)
+        }
+    }
+
+    func requestDeleteReview(_ id: Int64) {
+        guard !isTutorial else { return }
+        if let summary = reviews.first(where: { $0.id == id }) {
+            pendingDeleteReview = summary
+        } else if let review, review.id == id {
+            pendingDeleteReview = ReviewSummary(
+                id: review.id,
+                title: review.title,
+                repoRoot: review.repoRoot,
+                agent: review.agent,
+                status: review.status,
+                rounds: Int64(review.rounds.count),
+                files: round.map { Int64($0.files.count) } ?? 0,
+                updatedAt: review.updatedAt
+            )
+        }
+    }
+
+    func deleteReview(_ id: Int64) {
+        guard !isTutorial else { return }
+        pendingDeleteReview = nil
+        do {
+            let _: DeleteVerification = try call(["op": "delete_review", "id": id])
+            reviews.removeAll { $0.id == id }
+            if selectedReviewID == id {
+                selectedReviewID = nil
+                review = nil
+                round = nil
+                interdiff = nil
+                earlierRound = nil
+                earlierComments = []
+                selectedRound = nil
+                selectedFile = nil
+                onlySinceLastRound = false
+                draft = nil
+                detailReloadNeeded = false
+            }
+            if let revision: StoreRevision = try? call(["op": "revision"]) {
+                lastRevision = revision.revision
+            }
+            refreshList()
+            show("Deleted review #\(id).")
         } catch {
             show(error)
         }

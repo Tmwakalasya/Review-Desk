@@ -1,6 +1,6 @@
 # Security
 
-Review Desk v0.7.0 records and enforces approval of an exact local review
+Review Desk v0.8.0 records and enforces approval of an exact local review
 snapshot. It is not a claim that an agent cannot bypass Review Desk or that the
 local database is tamper-proof.
 
@@ -22,7 +22,7 @@ boundaries, future GitHub-token boundaries, and supply-chain risk.
 
 The core, CLI, and Mac app are local-first. Submitted review data is written to
 the local SQLite database described in [the privacy guide](docs/privacy.md).
-Review Desk v0.7.0 has no network client or telemetry upload path; optional
+Review Desk v0.8.0 has no network client or telemetry upload path; optional
 metadata-only metrics are off by default and stored locally in SQLite when
 explicitly enabled. Any automatic update check or
 crash-report behavior in the shipped binary is **UNVERIFIED**; the inspected
