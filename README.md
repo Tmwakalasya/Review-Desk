@@ -18,7 +18,7 @@ answer to: what changed, what evidence supports it, and who approved it?
 
 ### Product status
 
-- **macOS:** v0.7.0 release candidate; signed and notarized release pending publication
+- **macOS:** v0.8.0 release candidate; signed and notarized release pending publication
 - **Windows:** development preview; not yet a supported release
 - **Core, CLI, local review loop, and MCP:** free and MIT-licensed
 - **Commercial direction:** evidence, enforcement, team workflows, hosting, and support
@@ -64,7 +64,7 @@ Pricing and hosted services are not part of this release.
 
 ## Install
 
-**Download:** the [v0.7.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.7.0)
+**Download:** the [v0.8.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
 has the signed app and `review-desk` command for Apple silicon Macs (macOS 15+).
 Windows installers are not yet published.
 The app is signed with Developer ID and notarized by Apple.
@@ -93,7 +93,7 @@ cargo install --path . --locked # optional: put review-desk on PATH
 
 ## Guided setup
 
-The v0.7.0 app includes a first-run welcome screen and a guided project setup.
+The v0.8.0 app includes a first-run welcome screen and a guided project setup.
 
 - **Try a sample review** walks through reading a diff, adding a comment,
   requesting changes, comparing a simulated second round, and approving it.
