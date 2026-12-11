@@ -7,7 +7,6 @@ pub mod interdiff;
 pub mod mcp;
 pub mod metrics;
 pub mod report;
-pub mod runner;
 pub mod snapshot;
 pub mod store;
 pub mod tutorial;

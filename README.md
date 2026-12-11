@@ -13,7 +13,8 @@ and annotate them, and sends structured feedback back to the agent.
 It is built for individuals and teams using coding agents who need a clear
 answer to: what changed, what evidence supports it, and who approved it?
 
-**Website:** https://tmwakalasya.github.io/Review-Desk/
+**Website:** https://tmwakalasya.github.io/Review-Desk/ · Built by
+[Tuntufye Mwakalasya](https://github.com/Tmwakalasya)
 
 ### Product status
 
@@ -63,7 +64,7 @@ Pricing and hosted services are not part of this release.
 
 ## Install
 
-**Download:** the [v0.7.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.6.0)
+**Download:** the [v0.7.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.7.0)
 has the signed app and `review-desk` command for Apple silicon Macs (macOS 15+).
 Windows installers are not yet published.
 The app is signed with Developer ID and notarized by Apple.
@@ -187,22 +188,24 @@ review-desk mcp --repo-root /absolute/path/to/repository
 Multiple `--repo-root` values are allowed. The server rejects repositories
 outside that list, rejects unknown tool arguments, limits each JSON-RPC message
 to 1 MiB, and applies a 30-second request deadline (override with
-`--timeout-ms`). Write tools require an idempotency key; resubmission also
-requires the expected current round, so a delayed agent write is rejected
-after another round arrives. Setup/onboarding that generates exact Claude Code
-and Codex MCP configuration is tracked separately in RD-N06.
+`--timeout-ms`). `review.status` returns redacted status metadata only and never
+exposes undecided private comments. Write tools require an idempotency key;
+resubmission also requires the expected current round, so a delayed agent write
+is rejected after another round arrives. Run `review-desk init --mcp` (with
+`--preview --json` first to inspect) to generate the exact Claude Code and Codex
+MCP configuration for a repository.
 
 `review.evidence` records the snapshot digest, provider, check, result, start and
 finish times, provenance, and optional run ID. Agent-reported evidence is always
 shown as unverified; evidence from an earlier round is shown as stale after a
 resubmission. The Mac app and `review-desk show` display these records.
 
-**Upgrading from 0.5.0:** the first database open upgrades it to schema v4 to
-record session ownership, snapshot digests, and check evidence. Review Desk
-keeps a versioned backup alongside the database before upgrading; existing
-reviews, rounds, comments, and captured files are preserved. Older app/CLI
-versions cannot open a v4 database, so update both together. Project setup uses
-the CLI bundled inside the app.
+**Upgrading from earlier versions:** the first database open upgrades it to
+schema v5 to record session ownership, snapshot digests, check evidence, and
+local opt-in metrics. Review Desk keeps a versioned backup alongside the
+database before upgrading; existing reviews, rounds, comments, and captured
+files are preserved. Older app/CLI versions cannot open a v5 database, so update
+both together. Project setup uses the CLI bundled inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
@@ -408,8 +411,10 @@ working copy, still available as `review-desk report <repository>`.
 - The macOS and Windows apps support unified and side-by-side diff views.
 - The published macOS download is signed and notarized; Windows installer
   artifacts remain unsigned.
-- MCP stdio server is available for agent submission, status, feedback, and
-  resubmission; setup/onboarding is tracked separately.
-- Review Desk does not run your project's tests or record their results.
+- The MCP stdio server supports agent submission, redacted status, feedback,
+  resubmission, and check evidence, and can be configured via
+  `review-desk init --mcp`.
+- Review Desk does not run your project's tests; agents can report unverified
+  check evidence via `review.evidence`.
 - Up to 300 files per round; Git output is capped at 8 MiB per command.
 - Comparing rounds assumes a shared base; if `--base` moves, `interdiff` says so.

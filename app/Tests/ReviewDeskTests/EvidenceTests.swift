@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ReviewDesk
 
@@ -20,5 +21,15 @@ final class EvidenceTests: XCTestCase {
         XCTAssertEqual(signal.code, "snapshot_changed")
         XCTAssertEqual(signal.level, .high)
         XCTAssertTrue(signal.advisory)
+    }
+
+    func testAttentionLevelSymbolsAreValidSFSymbols() {
+        XCTAssertEqual(AttentionLevel.high.symbol, "exclamationmark.octagon.fill")
+        for level in AttentionLevel.allCases {
+            XCTAssertNotNil(
+                NSImage(systemSymbolName: level.symbol, accessibilityDescription: nil),
+                "Expected valid SF Symbol for \(level): \(level.symbol)"
+            )
+        }
     }
 }

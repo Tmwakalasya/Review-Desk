@@ -1,6 +1,6 @@
 # Privacy and local data
 
-This page describes the Review Desk v0.6.0 implementation and release metadata.
+This page describes the Review Desk v0.7.0 implementation and release metadata.
 Review Desk is local-first: reviews are stored in a local SQLite database and
 the review loop does not require an account or Review Desk server.
 
@@ -47,7 +47,10 @@ exact temporary-directory prefix is OS-controlled). Reports contain the
 captured review content.
 
 Project setup can also write or update the Review Desk instruction block in the
-repository's `AGENTS.md` and/or `CLAUDE.md`. With the relevant opt-in flags it
+repository's `AGENTS.md` and/or `CLAUDE.md`. With `--mcp`, it can also update
+the repository's `.mcp.json` (Claude Code) and the Review Desk block in
+`~/.codex/config.toml` (Codex); `--remove-mcp` removes only Review Desk's
+entry/block. With the relevant opt-in flags it
 can update Claude Code's settings file: `$CLAUDE_CONFIG_DIR/settings.json`, or
 `~/.claude/settings.json` when that variable is not set. Those files are not
 Review Desk's database and are not removed by deleting the app.
@@ -63,7 +66,7 @@ The OS-managed on-disk location of those preferences is **UNVERIFIED** here.
 
 ## Uninstall and deletion
 
-The v0.6.0 macOS release is a zip containing an app and CLI; the repository has
+The v0.7.0 macOS release is a zip containing an app and CLI; the repository has
 no dedicated uninstaller. Moving `Review Desk.app` to the Trash removes the app
 bundle only. It does not remove the default database, a database selected with
 `REVIEW_DESK_DB`, reports, a CLI copied to `~/.local/bin`, repository instruction
@@ -84,7 +87,7 @@ directory or their explicit output paths. Do not delete a repository's
 `AGENTS.md`, `CLAUDE.md`, or Claude settings wholesale: remove only the
 Review Desk instruction block or the Review Desk permission/hooks, preserving
 the rest of those user-owned files. The release does not provide an automatic
-cleanup or data-export command.
+cleanup or CLI delete command; use `review-desk export` for JSON export.
 
 ## Network, telemetry, and diagnostics
 
@@ -102,7 +105,7 @@ Use `review-desk metrics status` to inspect the setting and count,
 Metrics are automatically pruned after 90 days. Disabling does not delete
 existing metrics; use the explicit delete command for that.
 
-The inspected v0.6.0 source contains no Review Desk network client, automatic
+The inspected v0.7.0 source contains no Review Desk network client, automatic
 upload path, or update-check implementation. The shipped binary's behavior is
 **UNVERIFIED** beyond that source review for:
 

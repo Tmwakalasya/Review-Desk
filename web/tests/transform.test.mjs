@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { camelize, isCommentableDiffRow, parsePatch, toSideBySide } from "../dist/transform.js";
+import {
+  camelize,
+  isCommentableDiffRow,
+  matchesSideComment,
+  matchesUnifiedComment,
+  parsePatch,
+  sideCellTarget,
+  sideCellTooltip,
+  toSideBySide,
+  unifiedRowTarget,
+  unifiedRowTooltip,
+} from "../dist/transform.js";
 
 test("camelize preserves values and maps bridge field names", () => {
   assert.deepEqual(camelize({ repo_root: "repo", nested_value: { file_count: 2 } }), {
@@ -36,7 +47,7 @@ test("parsePatch handles mixed hunks, non-1 starts, and no-newline notices", () 
   assert.deepEqual(parsePatch([
     "diff --git a/file b/file",
     "--- a/file",
-    "+++ b/file",
+    "+++ a/file",
     "@@ -10,3 +20,4 @@ context",
     " context",
     "-old",
@@ -87,4 +98,58 @@ test("only source rows are commentable", () => {
   assert.equal(rows[1].oldLine, 3);
   assert.equal(rows[2].newLine, 3);
   assert.equal(parsePatch("--- a/file\n+++ b/file\n\\ No newline at end of file\n").length, 0);
+});
+
+test("tooltips display newLine on context and added rows and oldLine on removed rows", () => {
+  const [, context, removed, added] = parsePatch("@@ -10,2 +20,2 @@\n same\n-old\n+new\n");
+  assert.equal(unifiedRowTooltip(context), "Current line 20");
+  assert.equal(unifiedRowTooltip(removed), "Base line 11");
+  assert.equal(unifiedRowTooltip(added), "Current line 21");
+
+  assert.equal(sideCellTooltip(context, "left"), "Base line 10");
+  assert.equal(sideCellTooltip(context, "right"), "Current line 20");
+  assert.equal(sideCellTooltip(removed, "left"), "Base line 11");
+  assert.equal(sideCellTooltip(added, "right"), "Current line 21");
+
+  assert.deepEqual(unifiedRowTarget(context), { line: 20, side: "new" });
+  assert.deepEqual(unifiedRowTarget(removed), { line: 11, side: "old" });
+  assert.deepEqual(sideCellTarget(context, "left"), { line: 10, side: "old" });
+  assert.deepEqual(sideCellTarget(context, "right"), { line: 20, side: "new" });
+});
+
+test("unified removed row never matches a new-side comment", () => {
+  const [hunk, context, removed, added] = parsePatch("@@ -10,2 +20,2 @@\n same\n-old\n+new\n");
+  assert.equal(matchesUnifiedComment(hunk, { line: 10, side: "old" }), false);
+  assert.equal(matchesUnifiedComment(removed, { line: 11, side: "old" }), true);
+  assert.equal(matchesUnifiedComment(removed, { line: 11, side: "new" }), false);
+  assert.equal(matchesUnifiedComment(removed, { line: 11 }), false);
+
+  assert.equal(matchesUnifiedComment(context, { line: 20, side: "new" }), true);
+  assert.equal(matchesUnifiedComment(context, { line: 20 }), true);
+  assert.equal(matchesUnifiedComment(context, { line: 10, side: "old" }), false);
+  assert.equal(matchesUnifiedComment(context, { line: 20, side: "old" }), false);
+
+  assert.equal(matchesUnifiedComment(added, { line: 21, side: "new" }), true);
+  assert.equal(matchesUnifiedComment(added, { line: 21, side: "old" }), false);
+  assert.equal(matchesUnifiedComment(added, { side: "new" }), false);
+});
+
+test("side-by-side context comments match strictly their own column with zero duplication", () => {
+  const [, context, removed, added] = parsePatch("@@ -10,2 +20,2 @@\n same\n-old\n+new\n");
+  const newOnContext = { line: 20, side: "new" };
+  const implicitNewOnContext = { line: 20 };
+  const oldOnContext = { line: 10, side: "old" };
+
+  assert.equal(matchesSideComment(context, "left", newOnContext), false);
+  assert.equal(matchesSideComment(context, "right", newOnContext), true);
+  assert.equal(matchesSideComment(context, "left", implicitNewOnContext), false);
+  assert.equal(matchesSideComment(context, "right", implicitNewOnContext), true);
+  assert.equal(matchesSideComment(context, "left", oldOnContext), true);
+  assert.equal(matchesSideComment(context, "right", oldOnContext), false);
+
+  assert.equal(matchesSideComment(removed, "left", { line: 11, side: "old" }), true);
+  assert.equal(matchesSideComment(removed, "left", { line: 11, side: "new" }), false);
+  assert.equal(matchesSideComment(added, "right", { line: 21, side: "new" }), true);
+  assert.equal(matchesSideComment(added, "right", { line: 21, side: "old" }), false);
+  assert.equal(matchesSideComment(undefined, "left", { line: 11, side: "old" }), false);
 });

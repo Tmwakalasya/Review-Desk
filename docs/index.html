@@ -13,6 +13,7 @@
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="author" content="Tuntufye Mwakalasya">
   <meta name="theme-color" content="#FBFAF8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#121116" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/png" href="assets/icon-64.png">
@@ -38,7 +39,7 @@
   <main id="top">
     <section class="hero">
       <div class="wrap hero-copy">
-        <p class="pill"><span class="pill-dot" aria-hidden="true"></span>Mac v0.6.0 · signed and notarized · MIT licensed</p>
+        <p class="pill"><span class="pill-dot" aria-hidden="true"></span>Mac v0.7.0 · signed and notarized · MIT licensed</p>
         <h1>Review the work your agents hand you.</h1>
         <p class="lede">Review Desk is a local-first review desk for coding-agent work. When Claude Code, Codex, or another agent finishes a task, it submits the exact working-tree changes. You comment on lines, request fixes, and approve the revision you trust—before anything leaves your machine.</p>
         <div class="actions">
@@ -302,7 +303,7 @@ you started from. Later rounds reuse the first round's base.</pre>
         <p class="eyebrow">Trust and boundaries</p>
         <h2 class="wide">A human checkpoint with local evidence.</h2>
         <div class="cards three">
-          <div class="card"><h3>Local and read-only</h3><p>Review Desk reads the repository and records the exact local revision, diff, comments and review rounds. Capture does not commit, stage, reset or run project code. The optional runner is separate and requires explicit human consent.</p></div>
+          <div class="card"><h3>Local and read-only</h3><p>Review Desk reads the repository and records the exact local revision, diff, comments and review rounds. Review Desk never commits, stages, resets or runs project code.</p></div>
           <div class="card"><h3>Approval stays human</h3><p>Agents can submit work and read feedback. Approval is a reviewer action in the local app or CLI, not an agent-facing operation.</p></div>
           <div class="card"><h3>Privacy by default</h3><p>Reviews stay in a local SQLite database. Opt-in metrics contain metadata only—not source, diffs, comments, filenames, repository names or secrets. There is no hosted review service in this release. See <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/privacy.md">privacy</a>, <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/SECURITY.md">security</a>, and <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/support.md">support</a>.</p></div>
         </div>
@@ -318,7 +319,7 @@ you started from. Later rounds reuse the first round's base.</pre>
           <h2>Download it, or build it.</h2>
           <p>Review Desk v0.7.0 supports macOS 15 or later on Apple silicon. The download is signed with Developer ID and notarized by Apple, and includes the <code>review-desk</code> command.</p>
           <p>Windows support is a development preview built with Tauri. CI validates the Rust and Tauri builds and an unsigned x64 installer artifact, but there is no supported Windows release yet; ARM64 installed-app acceptance, signing, and updates remain outstanding.</p>
-          <p>Version 0.7.0 includes MCP, check evidence, privacy-safe metrics, an advisory risk map, and an optional consented isolated runner. The Claude Code approval hook remains available: it asks a session to keep working while its submitted review is open, and lets you interrupt it at any time.</p>
+          <p>Version 0.7.0 includes MCP, check evidence, privacy-safe metrics, and an advisory risk map. The Claude Code approval hook remains available: it asks a session to keep working while its submitted review is open, and lets you interrupt it at any time.</p>
           <div class="actions left">
             <a class="button primary" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac <span class="arrow" aria-hidden="true">→</span></a>
           </div>
@@ -357,7 +358,7 @@ you started from. Later rounds reuse the first round's base.</pre>
   <footer class="footer">
     <div class="wrap footer-inner">
       <span class="brand small"><img src="assets/icon-64.png" alt="" width="20" height="20">Review Desk</span>
-      <span>Local-first review infrastructure for coding-agent workflows</span>
+      <span>Built by <a class="author" href="https://github.com/Tmwakalasya">Tuntufye Mwakalasya</a> with Rust and SwiftUI</span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/releases">Releases</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/LICENSE">MIT License</a></span>
       <span><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/support.md">Support</a></span>

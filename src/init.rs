@@ -28,6 +28,7 @@ const IMPORT: &str = "@AGENTS.md";
 pub enum Action {
     Created,
     Updated,
+    Removed,
     Unchanged,
     Skipped,
 }
@@ -37,6 +38,7 @@ impl Action {
         match self {
             Action::Created => "created",
             Action::Updated => "updated",
+            Action::Removed => "removed",
             Action::Unchanged => "unchanged",
             Action::Skipped => "skipped",
         }
@@ -75,11 +77,37 @@ pub struct Setup {
 /// Claude Code's user settings: `$CLAUDE_CONFIG_DIR/settings.json`, else
 /// `~/.claude/settings.json`.
 pub fn claude_settings() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir).join("settings.json"));
     }
-    let home = std::env::var_os("HOME").ok_or("HOME is not set.")?;
-    Ok(PathBuf::from(home).join(".claude/settings.json"))
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|dir| !dir.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|dir| !dir.is_empty()))
+        .ok_or("USERPROFILE is not set.")?;
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME")
+        .filter(|dir| !dir.is_empty())
+        .ok_or("HOME is not set.")?;
+    Ok(PathBuf::from(home).join(".claude").join("settings.json"))
+}
+
+/// Codex's user configuration: `$CODEX_HOME/config.toml`, else
+/// `~/.codex/config.toml` (`HOME` on Unix, `USERPROFILE` on Windows).
+pub fn codex_config() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir).join("config.toml"));
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|dir| !dir.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|dir| !dir.is_empty()))
+        .ok_or("USERPROFILE is not set; cannot locate Codex config")?;
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME")
+        .filter(|dir| !dir.is_empty())
+        .ok_or("HOME is not set; cannot locate Codex config")?;
+    Ok(PathBuf::from(home).join(".codex").join("config.toml"))
 }
 
 /// Agent choice determines which instruction files setup owns.
@@ -109,7 +137,8 @@ pub fn preview(path: &Path, agent: Agent, command: &str, allow_claude: bool) -> 
 
 /// Preview the project instructions and, when requested, the exact MCP files
 /// owned by Review Desk. MCP setup is opt-in so existing init callers keep the
-/// v0.6.0 behavior.
+/// v0.6.0 behavior. When `remove_mcp` is true, only MCP removal steps are
+/// planned so instruction files and hooks are left untouched.
 #[allow(clippy::too_many_arguments)]
 pub fn preview_with_mcp(
     path: &Path,
@@ -121,6 +150,25 @@ pub fn preview_with_mcp(
     mcp: bool,
     remove_mcp: bool,
 ) -> Result<Setup> {
+    if remove_mcp {
+        let root = validate_common_inputs(path, command, database)?;
+        let mut steps = Vec::new();
+        push_mcp_steps(&mut steps, &root, agent, command, database, true)?;
+        return Ok(Setup {
+            repo_root: root
+                .to_str()
+                .ok_or("Repository path is not UTF-8")?
+                .to_owned(),
+            steps,
+            agent,
+            command: command.to_owned(),
+            allow_claude,
+            require_approval,
+            database: database.map(str::to_owned),
+            mcp,
+            remove_mcp,
+        });
+    }
     let mut setup = preview_with_hooks(
         path,
         agent,
@@ -131,46 +179,38 @@ pub fn preview_with_mcp(
     )?;
     setup.mcp = mcp;
     setup.remove_mcp = remove_mcp;
-    if mcp || remove_mcp {
+    if mcp {
         let root = Path::new(&setup.repo_root);
-        let files = mcp_files(root, agent, command, database, remove_mcp)?;
-        for (file, outcome) in files {
-            if outcome.action == Action::Skipped {
-                return Err(format!("{}: {}", file.display(), outcome.detail).into());
-            }
-            setup.steps.push(Step {
-                path: file.to_str().ok_or("Setup path is not UTF-8")?.to_owned(),
-                before: read(&file)?,
-                after: outcome.text,
-                action: outcome.action,
-                detail: outcome.detail,
-            });
-        }
+        push_mcp_steps(&mut setup.steps, root, agent, command, database, false)?;
     }
     Ok(setup)
 }
 
-/// App-generated commands name the same inbox as the app, even with --db or
-/// a different environment in the agent process.
-pub fn preview_for_database(
-    path: &Path,
+fn push_mcp_steps(
+    steps: &mut Vec<Step>,
+    root: &Path,
     agent: Agent,
     command: &str,
-    allow_claude: bool,
     database: Option<&str>,
-) -> Result<Setup> {
-    preview_with_hooks(path, agent, command, allow_claude, false, database)
+    remove: bool,
+) -> Result<()> {
+    let files = mcp_files(root, agent, command, database, remove)?;
+    for (file, outcome) in files {
+        if outcome.action == Action::Skipped {
+            return Err(format!("{}: {}", file.display(), outcome.detail).into());
+        }
+        steps.push(Step {
+            path: file.to_str().ok_or("Setup path is not UTF-8")?.to_owned(),
+            before: read(&file)?,
+            after: outcome.text,
+            action: outcome.action,
+            detail: outcome.detail,
+        });
+    }
+    Ok(())
 }
 
-/// The full preview: `require_approval` also installs the Claude Code hooks.
-pub fn preview_with_hooks(
-    path: &Path,
-    agent: Agent,
-    command: &str,
-    allow_claude: bool,
-    require_approval: bool,
-    database: Option<&str>,
-) -> Result<Setup> {
+fn validate_common_inputs(path: &Path, command: &str, database: Option<&str>) -> Result<PathBuf> {
     let root = snapshot::repository_root(path)?;
     if command != "review-desk"
         && (!Path::new(command).is_absolute() || !Path::new(command).is_file())
@@ -194,6 +234,109 @@ pub fn preview_with_hooks(
     {
         return Err("The review database must be an absolute path without line breaks".into());
     }
+    Ok(root)
+}
+
+/// Validate a repository-local file before reading or planning writes.
+/// Symlinks must resolve to a regular file strictly inside `root`.
+fn validate_repo_file(root: &Path, file: &Path) -> Result<PathBuf> {
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    match fs::symlink_metadata(file) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = fs::canonicalize(file).map_err(|_| {
+                format!(
+                    "{} links outside this project or to a missing target; update it manually",
+                    file.display()
+                )
+            })?;
+            if !target.starts_with(&canonical_root) {
+                return Err(format!(
+                    "{} links outside this project; update it manually",
+                    file.display()
+                )
+                .into());
+            }
+            if !fs::metadata(&target)?.is_file() {
+                return Err(format!("{} is not a regular file", file.display()).into());
+            }
+            Ok(target)
+        }
+        Ok(meta) if meta.is_file() => Ok(file.to_path_buf()),
+        Ok(_) => Err(format!("{} is not a regular file", file.display()).into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(file.to_path_buf()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Validate a user-level configuration file outside the repository (such as
+/// `~/.codex/config.toml`). Rejects broken symlinks and non-regular files while
+/// allowing normal user-owned files and valid symlinks to regular files.
+fn validate_config_file(file: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(file) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = fs::canonicalize(file).map_err(|_| {
+                format!("{} is a broken symlink; update it manually", file.display())
+            })?;
+            if !fs::metadata(&target)?.is_file() {
+                return Err(format!("{} does not point to a regular file", file.display()).into());
+            }
+            Ok(target)
+        }
+        Ok(meta) if meta.is_file() => Ok(file.to_path_buf()),
+        Ok(_) => Err(format!("{} is not a regular file", file.display()).into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = file.parent() {
+                match fs::symlink_metadata(parent) {
+                    Ok(_) => {
+                        let parent_meta = fs::metadata(parent).map_err(|_| {
+                            format!("{} is not an accessible directory", parent.display())
+                        })?;
+                        if !parent_meta.is_dir() {
+                            return Err(format!("{} is not a directory", parent.display()).into());
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(file.to_path_buf())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn validate_step_path(repo_root: &Path, path: &Path) -> Result<()> {
+    let canonical_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    if path.starts_with(repo_root) || path.starts_with(&canonical_root) {
+        validate_repo_file(&canonical_root, path)?;
+    } else {
+        validate_config_file(path)?;
+    }
+    Ok(())
+}
+
+/// App-generated commands name the same inbox as the app, even with --db or
+/// a different environment in the agent process.
+pub fn preview_for_database(
+    path: &Path,
+    agent: Agent,
+    command: &str,
+    allow_claude: bool,
+    database: Option<&str>,
+) -> Result<Setup> {
+    preview_with_hooks(path, agent, command, allow_claude, false, database)
+}
+
+/// The full preview: `require_approval` also installs the Claude Code hooks.
+pub fn preview_with_hooks(
+    path: &Path,
+    agent: Agent,
+    command: &str,
+    allow_claude: bool,
+    require_approval: bool,
+    database: Option<&str>,
+) -> Result<Setup> {
+    let root = validate_common_inputs(path, command, database)?;
     if allow_claude && (agent == Agent::Codex || command != "review-desk" || database.is_some()) {
         return Err(
             "--allow-claude requires Claude instructions, the review-desk command on PATH, and the default database"
@@ -214,7 +357,7 @@ pub fn preview_with_hooks(
     let guide = guide.replace(" \\\n", " `\n");
     let mut files = instruction_files(&root, agent, &guide)?;
     if allow_claude || require_approval {
-        let settings = claude_settings()?;
+        let settings = validate_config_file(&claude_settings()?)?;
         let hooks = require_approval.then(|| approval_hooks(command, database));
         let outcome = claude_settings_update(&settings, allow_claude, hooks.as_ref())?;
         files.push((settings, outcome));
@@ -224,26 +367,17 @@ pub fn preview_with_hooks(
         if outcome.action == Action::Skipped {
             return Err(format!("{}: {}", file.display(), outcome.detail).into());
         }
-        let target = match fs::symlink_metadata(&file) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let target = fs::canonicalize(&file)?;
-                if !target.starts_with(&root) {
-                    return Err(format!(
-                        "{} links outside this project; update it manually",
-                        file.display()
-                    )
-                    .into());
-                }
-                target
-            }
-            Ok(_) => file.clone(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => file.clone(),
-            Err(error) => return Err(error.into()),
+        let target = if file.starts_with(&root) {
+            validate_repo_file(&root, &file)?
+        } else {
+            validate_config_file(&file)?
         };
-        if steps
-            .iter()
-            .any(|step: &Step| step.path == target.to_string_lossy())
-        {
+        let target_canonical = fs::canonicalize(&target).ok();
+        if steps.iter().any(|step: &Step| {
+            step.path == target.to_string_lossy()
+                || (target_canonical.is_some()
+                    && fs::canonicalize(&step.path).ok() == target_canonical)
+        }) {
             continue;
         }
         steps.push(Step {
@@ -282,50 +416,82 @@ fn mcp_files(
 ) -> Result<Vec<(PathBuf, Outcome)>> {
     let mut files = Vec::new();
     if matches!(agent, Agent::Claude | Agent::Both) {
-        let path = root.join(".mcp.json");
-        files.push((
-            path.clone(),
-            claude_mcp_update(&path, root, command, database, remove)?,
-        ));
+        let path = validate_repo_file(root, &root.join(".mcp.json"))?;
+        let outcome = claude_mcp_update(&path, root, command, database, remove)?;
+        files.push((path, outcome));
     }
     if matches!(agent, Agent::Codex | Agent::Both) {
-        let home = std::env::var_os("HOME").ok_or("HOME is not set; cannot locate Codex config")?;
-        let path = PathBuf::from(home).join(".codex/config.toml");
-        files.push((
-            path.clone(),
-            codex_mcp_update(&path, root, command, database, remove)?,
-        ));
+        let path = validate_config_file(&codex_config()?)?;
+        let outcome = codex_mcp_update(&path, root, command, database, remove)?;
+        files.push((path, outcome));
     }
     Ok(files)
 }
 
-fn mcp_args(root: &Path, command: &str, database: Option<&str>) -> Vec<String> {
-    let mut args = vec![
-        "mcp".to_owned(),
-        "--repo-root".to_owned(),
-        root.display().to_string(),
-    ];
+fn mcp_command_args(
+    roots: &[String],
+    command: &str,
+    database: Option<&str>,
+) -> (String, Vec<String>) {
+    let mut args = vec!["mcp".to_owned()];
+    for root in roots {
+        args.push("--repo-root".to_owned());
+        args.push(root.clone());
+    }
     if let Some(database) = database {
-        args.extend(["--db".to_owned(), database.to_owned()]);
+        args.push("--db".to_owned());
+        args.push(database.to_owned());
     }
-    if command == "review-desk" {
-        args.insert(0, command.to_owned());
-    }
-    args
+    (command.to_owned(), args)
 }
 
-fn mcp_command_args(root: &Path, command: &str, database: Option<&str>) -> (String, Vec<String>) {
-    if command == "review-desk" {
-        (
-            command.to_owned(),
-            mcp_args(root, command, database)
-                .into_iter()
-                .skip(1)
-                .collect(),
-        )
-    } else {
-        (command.to_owned(), mcp_args(root, command, database))
+/// Returns true only when an existing `.mcp.json` `review-desk` server entry
+/// has the exact shape produced by Review Desk (`command` + `args` starting
+/// with `"mcp"` and containing at least one `--repo-root <path>`, plus optional
+/// `--db <path>`, and no unexpected extra keys).
+fn is_review_desk_mcp_entry(entry: &Value) -> bool {
+    let Some(map) = entry.as_object() else {
+        return false;
+    };
+    if map.len() != 2 {
+        return false;
     }
+    let Some(command) = map.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    if command.trim().is_empty() {
+        return false;
+    }
+    let Some(args) = map.get("args").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(args) = args.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    if args.first().copied() != Some("mcp") {
+        return false;
+    }
+    let mut has_repo_root = false;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index] {
+            "--repo-root" => {
+                if index + 1 >= args.len() {
+                    return false;
+                }
+                has_repo_root = true;
+                index += 2;
+            }
+            "--db" => {
+                if index + 1 >= args.len() {
+                    return false;
+                }
+                index += 2;
+            }
+            _ => return false,
+        }
+    }
+    has_repo_root
 }
 
 fn claude_mcp_update(
@@ -335,7 +501,16 @@ fn claude_mcp_update(
     database: Option<&str>,
     remove: bool,
 ) -> Result<Outcome> {
-    let original = read(path)?.unwrap_or_default();
+    let original_opt = read(path)?;
+    let exists = original_opt.is_some();
+    let original = original_opt.unwrap_or_default();
+    if remove && original.trim().is_empty() {
+        return Ok(Outcome::new(
+            Action::Unchanged,
+            "no Review Desk MCP configuration",
+            None,
+        ));
+    }
     let mut value = if original.trim().is_empty() {
         Value::Object(Map::new())
     } else {
@@ -345,82 +520,92 @@ fn claude_mcp_update(
     let object = value
         .as_object_mut()
         .ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
-    let (program, args) = mcp_command_args(root, command, database);
-    let expected = serde_json::json!({"command": program, "args": args});
     let existing = object
         .get("mcpServers")
         .and_then(Value::as_object)
         .and_then(|servers| servers.get("review-desk"))
         .cloned();
-    if let Some(existing) = existing.as_ref() {
-        let matches_expected = &expected == existing;
-        if !matches_expected {
+    if remove {
+        let Some(existing) = existing.as_ref() else {
+            return Ok(Outcome::new(
+                Action::Unchanged,
+                "no Review Desk MCP configuration",
+                None,
+            ));
+        };
+        if !is_review_desk_mcp_entry(existing) {
             return Ok(Outcome::new(
                 Action::Skipped,
-                if remove {
-                    "existing Claude Code review-desk MCP entry is not the Review Desk setup; left unchanged"
-                } else {
-                    "existing Claude Code review-desk MCP entry is not owned by Review Desk; update it manually"
-                },
+                "existing Claude Code review-desk MCP entry is not the Review Desk setup; left unchanged",
                 None,
             ));
         }
-    }
-    if remove {
         if let Some(servers) = object.get_mut("mcpServers").and_then(Value::as_object_mut) {
             servers.remove("review-desk");
             if servers.is_empty() {
                 object.remove("mcpServers");
             }
         }
-    } else {
-        let servers = object
-            .entry("mcpServers")
-            .or_insert_with(|| Value::Object(Map::new()))
-            .as_object_mut()
-            .ok_or("mcpServers must be an object")?;
-        servers.insert("review-desk".to_owned(), expected);
-    }
-    if original.trim().is_empty() && remove {
+        if object.is_empty() {
+            return Ok(Outcome::new(
+                Action::Removed,
+                "remove empty .mcp.json",
+                None,
+            ));
+        }
+        let mut text = serde_json::to_string_pretty(&value)?;
+        text.push('\n');
         return Ok(Outcome::new(
-            Action::Unchanged,
-            "no Review Desk MCP configuration",
-            None,
+            Action::Updated,
+            "removed Review Desk MCP configuration",
+            Some(text),
         ));
     }
-    let object_empty = object.is_empty();
-    let no_servers = value.get("mcpServers").is_none();
+
+    let root_str = root
+        .to_str()
+        .ok_or("Repository path is not UTF-8")?
+        .to_owned();
+    let (program, args) = mcp_command_args(&[root_str], command, database);
+    let expected = serde_json::json!({"command": program, "args": args});
+    if let Some(existing) = existing.as_ref() {
+        if existing == &expected {
+            return Ok(Outcome::new(
+                Action::Unchanged,
+                "Claude Code MCP is configured",
+                None,
+            ));
+        }
+        if !is_review_desk_mcp_entry(existing) {
+            return Ok(Outcome::new(
+                Action::Skipped,
+                "existing Claude Code review-desk MCP entry is not owned by Review Desk; update it manually",
+                None,
+            ));
+        }
+    }
+    let servers = object
+        .entry("mcpServers")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or("mcpServers must be an object")?;
+    servers.insert("review-desk".to_owned(), expected);
     let mut text = serde_json::to_string_pretty(&value)?;
     text.push('\n');
     if text == original {
         return Ok(Outcome::new(
             Action::Unchanged,
-            if remove {
-                "Review Desk MCP configuration is absent"
-            } else {
-                "Claude Code MCP is configured"
-            },
-            None,
-        ));
-    }
-    if remove && no_servers && object_empty {
-        return Ok(Outcome::new(
-            Action::Updated,
-            "removed Review Desk MCP configuration",
+            "Claude Code MCP is configured",
             None,
         ));
     }
     Ok(Outcome::new(
-        if path.exists() {
+        if exists {
             Action::Updated
         } else {
             Action::Created
         },
-        if remove {
-            "removed Review Desk MCP configuration"
-        } else {
-            "configured Claude Code MCP"
-        },
+        "configured Claude Code MCP",
         Some(text),
     ))
 }
@@ -432,49 +617,635 @@ fn codex_mcp_update(
     database: Option<&str>,
     remove: bool,
 ) -> Result<Outcome> {
-    let original = read(path)?.unwrap_or_default();
-    let start = original.find(MCP_START);
-    let end = original.find(MCP_END).map(|i| i + MCP_END.len());
-    if start.is_some() != end.is_some() {
+    let original_opt = read(path)?;
+    let exists = original_opt.is_some();
+    let original = original_opt.unwrap_or_default();
+    let starts = original.matches(MCP_START).count();
+    let ends = original.matches(MCP_END).count();
+    if starts > 1 || ends > 1 || starts != ends {
         return Ok(Outcome::new(
             Action::Skipped,
-            "has an incomplete Review Desk MCP block; repair it before setup",
+            "has incomplete or duplicate Review Desk MCP markers; repair it before setup",
             None,
         ));
     }
-    let mut kept = match (start, end) {
-        (Some(s), Some(e)) => format!("{}{}", &original[..s], &original[e..]),
-        _ => original.clone(),
+    let block_range = match (original.find(MCP_START), original.find(MCP_END)) {
+        (Some(s), Some(e_start)) => {
+            if e_start < s + MCP_START.len() {
+                return Ok(Outcome::new(
+                    Action::Skipped,
+                    "has a malformed Review Desk MCP block; repair it before setup",
+                    None,
+                ));
+            }
+            let mut e = e_start + MCP_END.len();
+            if original[e..].starts_with("\r\n") {
+                e += 2;
+            } else if original[e..].starts_with('\n') {
+                e += 1;
+            }
+            Some((s, e_start, e))
+        }
+        (None, None) => None,
+        _ => unreachable!("checked starts == ends above"),
     };
+
+    let (outside, existing) = match block_range {
+        Some((s, e_start, e)) => {
+            let inner = &original[s + MCP_START.len()..e_start];
+            let Some(parsed) = parse_codex_managed_block(inner) else {
+                return Ok(Outcome::new(
+                    Action::Skipped,
+                    "has an unreadable Review Desk MCP block; repair it before setup",
+                    None,
+                ));
+            };
+            let outside = format!("{}{}", &original[..s], &original[e..]);
+            (outside, Some(parsed))
+        }
+        None => (original.clone(), None),
+    };
+
+    if has_manual_codex_review_desk_server(&outside) {
+        return Ok(Outcome::new(
+            Action::Skipped,
+            if remove {
+                "existing Codex review-desk MCP entry is not managed by Review Desk; left unchanged"
+            } else {
+                "existing Codex review-desk MCP entry is not managed by Review Desk; update it manually"
+            },
+            None,
+        ));
+    }
+
+    let root_str = root
+        .to_str()
+        .ok_or("Repository path is not UTF-8")?
+        .to_owned();
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+
     if remove {
-        return Ok(if kept == original {
-            Outcome::new(Action::Unchanged, "no Review Desk MCP configuration", None)
+        let Some(existing) = existing else {
+            return Ok(Outcome::new(
+                Action::Unchanged,
+                "no Review Desk MCP configuration",
+                None,
+            ));
+        };
+        let removed_any = existing
+            .roots
+            .iter()
+            .any(|stored| same_repo_root(stored, &root_str, &canonical_root));
+        if !removed_any {
+            return Ok(Outcome::new(
+                Action::Unchanged,
+                "no Review Desk MCP configuration for this repository",
+                None,
+            ));
+        }
+        let remaining_roots = dedup_roots(
+            existing
+                .roots
+                .into_iter()
+                .filter(|stored| !same_repo_root(stored, &root_str, &canonical_root)),
+        );
+        if remaining_roots.is_empty() {
+            return Ok(if outside == original {
+                Outcome::new(Action::Unchanged, "no Review Desk MCP configuration", None)
+            } else {
+                Outcome::new(
+                    Action::Updated,
+                    "removed Review Desk MCP configuration",
+                    Some(outside),
+                )
+            });
+        }
+        let (program, args) = mcp_command_args(
+            &remaining_roots,
+            &existing.command,
+            existing.database.as_deref(),
+        );
+        let block = render_codex_mcp_block(&program, &args);
+        let (s, _, e) = block_range.expect("existing implies block_range");
+        let updated = format!("{}{block}{}", &original[..s], &original[e..]);
+        return Ok(if updated == original {
+            Outcome::new(Action::Unchanged, "Codex MCP is configured", None)
         } else {
             Outcome::new(
                 Action::Updated,
-                "removed Review Desk MCP configuration",
-                Some(kept),
+                "removed this repository from Codex MCP configuration",
+                Some(updated),
             )
         });
     }
-    let (program, args) = mcp_command_args(root, command, database);
-    let block = format!(
-        "{MCP_START}\n[mcp_servers.review-desk]\ncommand = {:?}\nargs = {:?}\n{MCP_END}\n",
-        program, args
-    );
-    if !kept.is_empty() && !kept.ends_with('\n') {
-        kept.push('\n');
+
+    let mut merged_roots = match existing {
+        Some(existing) => dedup_roots(existing.roots),
+        None => Vec::new(),
+    };
+    if !merged_roots
+        .iter()
+        .any(|stored| same_repo_root(stored, &root_str, &canonical_root))
+    {
+        merged_roots.push(root_str);
     }
-    kept.push_str(&block);
+    let (program, args) = mcp_command_args(&merged_roots, command, database);
+    let block = render_codex_mcp_block(&program, &args);
+    let updated = match block_range {
+        Some((s, _, e)) => format!("{}{block}{}", &original[..s], &original[e..]),
+        None => {
+            let mut out = original.clone();
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&block);
+            out
+        }
+    };
+    if updated == original {
+        return Ok(Outcome::new(
+            Action::Unchanged,
+            "Codex MCP is configured",
+            None,
+        ));
+    }
     Ok(Outcome::new(
-        if path.exists() {
+        if exists {
             Action::Updated
         } else {
             Action::Created
         },
         "configured Codex MCP",
-        Some(kept),
+        Some(updated),
     ))
+}
+
+struct ManagedCodexConfig {
+    command: String,
+    roots: Vec<String>,
+    database: Option<String>,
+}
+
+fn same_repo_root(stored: &str, target_str: &str, canonical_target: &Path) -> bool {
+    if stored == target_str {
+        return true;
+    }
+    fs::canonicalize(stored).is_ok_and(|path| path == canonical_target)
+}
+
+fn dedup_roots(roots: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for root in roots {
+        let canonical = fs::canonicalize(&root).ok();
+        let duplicate = out.iter().any(|existing| {
+            existing == &root
+                || (canonical.is_some() && fs::canonicalize(existing).ok() == canonical)
+        });
+        if !duplicate {
+            out.push(root);
+        }
+    }
+    out
+}
+
+fn render_codex_mcp_block(program: &str, args: &[String]) -> String {
+    format!(
+        "{MCP_START}\n[mcp_servers.review-desk]\ncommand = {}\nargs = {}\n{MCP_END}\n",
+        toml_string(program),
+        toml_string_array(args),
+    )
+}
+
+/// Encode `value` as a valid TOML v1.0.0 basic string (`"..."`).
+/// Passes valid non-ASCII UTF-8 directly without Rust `{:?}`'s invalid `\u{...}` escapes.
+fn toml_string(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\u{0008}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) <= 0x1F || c == '\u{007F}' => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn toml_string_array(items: &[String]) -> String {
+    let mut out = String::from("[");
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&toml_string(item));
+    }
+    out.push(']');
+    out
+}
+
+fn skip_inline_ws(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while matches!(chars.peek(), Some(' ' | '\t')) {
+        chars.next();
+    }
+}
+
+fn skip_ws_and_comments(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    loop {
+        while matches!(chars.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            chars.next();
+        }
+        if chars.peek() == Some(&'#') {
+            for ch in chars.by_ref() {
+                if ch == '\n' {
+                    break;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+fn parse_hex_scalar(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    digits: usize,
+) -> Option<char> {
+    let mut hex = String::with_capacity(digits);
+    for _ in 0..digits {
+        hex.push(chars.next()?);
+    }
+    let code = u32::from_str_radix(&hex, 16).ok()?;
+    char::from_u32(code)
+}
+
+fn parse_toml_basic_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'b' => out.push('\u{0008}'),
+                't' => out.push('\t'),
+                'n' => out.push('\n'),
+                'f' => out.push('\u{000C}'),
+                'r' => out.push('\r'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                // Accept escapes written by older v0.7.0 Rust `{:?}` formatting.
+                '\'' => out.push('\''),
+                '0' => out.push('\0'),
+                'u' => {
+                    if chars.peek() == Some(&'{') {
+                        chars.next();
+                        let mut hex = String::new();
+                        loop {
+                            let c = chars.next()?;
+                            if c == '}' {
+                                break;
+                            }
+                            hex.push(c);
+                        }
+                        if hex.is_empty() || hex.len() > 6 {
+                            return None;
+                        }
+                        let code = u32::from_str_radix(&hex, 16).ok()?;
+                        out.push(char::from_u32(code)?);
+                    } else {
+                        out.push(parse_hex_scalar(chars, 4)?);
+                    }
+                }
+                'U' => out.push(parse_hex_scalar(chars, 8)?),
+                _ => return None,
+            },
+            '\n' | '\r' => return None,
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn parse_toml_literal_string(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Option<String> {
+    if chars.next()? != '\'' {
+        return None;
+    }
+    let mut out = String::new();
+    for ch in chars.by_ref() {
+        match ch {
+            '\'' => return Some(out),
+            '\n' | '\r' => return None,
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn parse_toml_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    match chars.peek()? {
+        '"' => parse_toml_basic_string(chars),
+        '\'' => parse_toml_literal_string(chars),
+        _ => None,
+    }
+}
+
+fn parse_toml_string_array(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Option<Vec<String>> {
+    skip_ws_and_comments(chars);
+    if chars.next()? != '[' {
+        return None;
+    }
+    let mut items = Vec::new();
+    loop {
+        skip_ws_and_comments(chars);
+        if chars.peek() == Some(&']') {
+            chars.next();
+            return Some(items);
+        }
+        items.push(parse_toml_string(chars)?);
+        skip_ws_and_comments(chars);
+        match chars.peek() {
+            Some(&',') => {
+                chars.next();
+            }
+            Some(&']') => {
+                chars.next();
+                return Some(items);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn parse_toml_key_path(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    loop {
+        skip_inline_ws(chars);
+        let key = match chars.peek()? {
+            '"' => parse_toml_basic_string(chars)?,
+            '\'' => parse_toml_literal_string(chars)?,
+            _ => {
+                let mut bare = String::new();
+                while let Some(&ch) = chars.peek() {
+                    if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                        bare.push(ch);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                if bare.is_empty() {
+                    return None;
+                }
+                bare
+            }
+        };
+        keys.push(key);
+        skip_inline_ws(chars);
+        if chars.peek() == Some(&'.') {
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    Some(keys)
+}
+
+fn parse_codex_managed_block(inner: &str) -> Option<ManagedCodexConfig> {
+    let mut chars = inner.chars().peekable();
+    skip_ws_and_comments(&mut chars);
+    if chars.next()? != '[' {
+        return None;
+    }
+    let header = parse_toml_key_path(&mut chars)?;
+    skip_inline_ws(&mut chars);
+    if chars.next()? != ']' {
+        return None;
+    }
+    if header.len() != 2 || header[0] != "mcp_servers" || header[1] != "review-desk" {
+        return None;
+    }
+    skip_inline_ws(&mut chars);
+    if chars.peek() == Some(&'#') {
+        for ch in chars.by_ref() {
+            if ch == '\n' {
+                break;
+            }
+        }
+    } else if !matches!(chars.peek(), Some('\r' | '\n') | None) {
+        return None;
+    }
+
+    let mut command: Option<String> = None;
+    let mut args: Option<Vec<String>> = None;
+    loop {
+        skip_ws_and_comments(&mut chars);
+        if chars.peek().is_none() {
+            break;
+        }
+        let key = parse_toml_key_path(&mut chars)?;
+        if key.len() != 1 {
+            return None;
+        }
+        skip_inline_ws(&mut chars);
+        if chars.next()? != '=' {
+            return None;
+        }
+        skip_inline_ws(&mut chars);
+        match key[0].as_str() {
+            "command" if command.is_none() => {
+                command = Some(parse_toml_string(&mut chars)?);
+            }
+            "args" if args.is_none() => {
+                args = Some(parse_toml_string_array(&mut chars)?);
+            }
+            _ => return None,
+        }
+        skip_inline_ws(&mut chars);
+        if chars.peek() == Some(&'#') {
+            for ch in chars.by_ref() {
+                if ch == '\n' {
+                    break;
+                }
+            }
+        } else if matches!(chars.peek(), Some('\r' | '\n') | None) {
+            if chars.peek() == Some(&'\r') {
+                chars.next();
+            }
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+        } else {
+            return None;
+        }
+    }
+
+    let command = command?;
+    let args = args?;
+    if command.trim().is_empty() || args.first().map(String::as_str) != Some("mcp") {
+        return None;
+    }
+    let mut roots = Vec::new();
+    let mut database = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--repo-root" => {
+                let value = args.get(index + 1)?;
+                roots.push(value.clone());
+                index += 2;
+            }
+            "--db" => {
+                let value = args.get(index + 1)?;
+                database = Some(value.clone());
+                index += 2;
+            }
+            _ => return None,
+        }
+    }
+    if roots.is_empty() {
+        return None;
+    }
+    Some(ManagedCodexConfig {
+        command,
+        roots,
+        database,
+    })
+}
+
+fn is_codex_review_desk_path(keys: &[String]) -> bool {
+    keys.len() >= 2 && keys[0] == "mcp_servers" && keys[1] == "review-desk"
+}
+
+fn scan_toml_multiline_state(line: &str, mut state: Option<&'static str>) -> Option<&'static str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(delim) = state {
+            if delim == "\"\"\"" && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(delim.as_bytes()) {
+                let quote = delim.as_bytes()[0];
+                i += 3;
+                while i < bytes.len() && bytes[i] == quote {
+                    i += 1;
+                }
+                state = None;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'#' => break,
+            b'"' => {
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    state = Some("\"\"\"");
+                    i += 3;
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                        } else if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            b'\'' => {
+                if bytes[i..].starts_with(b"'''") {
+                    state = Some("'''");
+                    i += 3;
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\'' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    state
+}
+
+/// Detect any pre-existing `[mcp_servers.review-desk]`, `[mcp_servers."review-desk"]`,
+/// `[mcp_servers.'review-desk']`, subtable, or dotted/inline key defining
+/// `mcp_servers.review-desk` outside Review Desk's managed markers.
+fn has_manual_codex_review_desk_server(text: &str) -> bool {
+    let mut multiline: Option<&'static str> = None;
+    let mut current_table: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if multiline.is_some() {
+            multiline = scan_toml_multiline_state(line, multiline);
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix('[') {
+            let (is_array, rest) = match after_open.strip_prefix('[') {
+                Some(rest) => (true, rest),
+                None => (false, after_open),
+            };
+            let mut chars = rest.chars().peekable();
+            if let Some(keys) = parse_toml_key_path(&mut chars) {
+                skip_inline_ws(&mut chars);
+                let closed = if is_array {
+                    chars.next() == Some(']') && chars.next() == Some(']')
+                } else {
+                    chars.next() == Some(']')
+                };
+                if closed {
+                    if is_codex_review_desk_path(&keys) {
+                        return true;
+                    }
+                    current_table = keys;
+                    continue;
+                }
+            }
+        }
+        let mut chars = trimmed.chars().peekable();
+        if let Some(keys) = parse_toml_key_path(&mut chars) {
+            skip_inline_ws(&mut chars);
+            if chars.peek() == Some(&'=') {
+                let mut full = current_table.clone();
+                full.extend(keys);
+                if is_codex_review_desk_path(&full) {
+                    return true;
+                }
+            }
+        }
+        multiline = scan_toml_multiline_state(line, multiline);
+    }
+    false
 }
 
 /// The Claude Code hook commands for `command`. A database setup names (the
@@ -547,12 +1318,34 @@ pub fn apply(expected: &Setup) -> Result<Setup> {
     if &current != expected {
         return Err("Project setup changed since the preview. Preview the changes again.".into());
     }
+    let repo_root = Path::new(&current.repo_root);
     for step in &current.steps {
-        if let Some(text) = &step.after {
-            if read(Path::new(&step.path))? != step.before {
-                return Err(format!("{} changed during setup. Preview again; earlier files may already be configured.", step.path).into());
+        let path = Path::new(&step.path);
+        if step.action == Action::Removed {
+            validate_step_path(repo_root, path)?;
+            if read(path)? != step.before {
+                return Err(format!(
+                    "{} changed during setup. Preview again; earlier files may already be configured.",
+                    step.path
+                )
+                .into());
             }
-            write(Path::new(&step.path), text)?;
+            fs::remove_file(path).map_err(|error| {
+                format!(
+                    "Cannot remove {}: {error}. Earlier setup files may already be configured; rerun setup to continue.",
+                    step.path
+                )
+            })?;
+        } else if let Some(text) = &step.after {
+            validate_step_path(repo_root, path)?;
+            if read(path)? != step.before {
+                return Err(format!(
+                    "{} changed during setup. Preview again; earlier files may already be configured.",
+                    step.path
+                )
+                .into());
+            }
+            write(path, text)?;
         }
     }
     Ok(current)
@@ -578,14 +1371,20 @@ impl Outcome {
 fn instruction_files(root: &Path, agent: Agent, guide: &str) -> Result<Vec<(PathBuf, Outcome)>> {
     let claude = root.join("CLAUDE.md");
     let agents = root.join("AGENTS.md");
-    let claude_text = read(&claude)?;
-    let agents_text = read(&agents)?;
     if agent == Agent::Codex {
+        let agents = validate_repo_file(root, &agents)?;
+        let agents_text = read(&agents)?;
         return Ok(vec![(agents, instruction(agents_text.as_deref(), guide))]);
     }
     if agent == Agent::Claude {
+        let claude = validate_repo_file(root, &claude)?;
+        let claude_text = read(&claude)?;
         return Ok(vec![(claude, instruction(claude_text.as_deref(), guide))]);
     }
+    let claude = validate_repo_file(root, &claude)?;
+    let agents = validate_repo_file(root, &agents)?;
+    let claude_text = read(&claude)?;
+    let agents_text = read(&agents)?;
     let mut out = Vec::new();
     match (claude_text, agents_text) {
         (None, None) => {
@@ -884,4 +1683,131 @@ fn write(path: &Path, text: &str) -> Result<()> {
         return Err(format!("Cannot write {}: {error}. Earlier setup files may already be configured; rerun setup to continue.", path.display()).into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn toml_string_escapes_control_chars_and_preserves_utf8() {
+        let input = "/Users/josé/日本語/a\"b\\c\td\ne\rf\u{0008}g\u{000C}h\u{0007}i\u{007F}";
+        let encoded = toml_string(input);
+        assert!(
+            !encoded.contains("\\u{"),
+            "must not emit Rust debug escapes: {encoded}"
+        );
+        assert!(encoded.contains("josé/日本語"), "encoded: {encoded}");
+        assert!(encoded.contains("\\\""), "encoded: {encoded}");
+        assert!(encoded.contains("\\\\"), "encoded: {encoded}");
+        assert!(encoded.contains("\\t"), "encoded: {encoded}");
+        assert!(encoded.contains("\\n"), "encoded: {encoded}");
+        assert!(encoded.contains("\\r"), "encoded: {encoded}");
+        assert!(encoded.contains("\\b"), "encoded: {encoded}");
+        assert!(encoded.contains("\\f"), "encoded: {encoded}");
+        assert!(encoded.contains("\\u0007"), "encoded: {encoded}");
+        assert!(encoded.contains("\\u007F"), "encoded: {encoded}");
+
+        let mut chars = encoded.chars().peekable();
+        let decoded = parse_toml_basic_string(&mut chars).expect("valid TOML string");
+        assert_eq!(decoded, input);
+        assert_eq!(chars.next(), None);
+    }
+
+    #[test]
+    fn action_removed_serializes_and_labels_as_removed() {
+        assert_eq!(Action::Removed.label(), "removed");
+        assert_eq!(
+            serde_json::to_string(&Action::Removed).unwrap(),
+            "\"removed\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Action>("\"removed\"").unwrap(),
+            Action::Removed
+        );
+    }
+
+    #[test]
+    fn ownership_check_accepts_review_desk_entries_and_rejects_foreign_ones() {
+        assert!(is_review_desk_mcp_entry(&json!({
+            "command": "review-desk",
+            "args": ["mcp", "--repo-root", "/repo"]
+        })));
+        assert!(is_review_desk_mcp_entry(&json!({
+            "command": "/Applications/Review Desk.app/Contents/MacOS/review-desk",
+            "args": ["mcp", "--repo-root", "/repo", "--db", "/tmp/reviews.db"]
+        })));
+        assert!(!is_review_desk_mcp_entry(&json!({
+            "command": "user-owned",
+            "args": []
+        })));
+        assert!(!is_review_desk_mcp_entry(&json!({
+            "command": "review-desk",
+            "args": ["mcp"]
+        })));
+        assert!(!is_review_desk_mcp_entry(&json!({
+            "command": "review-desk",
+            "args": ["mcp", "--repo-root"]
+        })));
+        assert!(!is_review_desk_mcp_entry(&json!({
+            "command": "review-desk",
+            "args": ["mcp", "--repo-root", "/repo"],
+            "env": {"CUSTOM": "1"}
+        })));
+        assert!(!is_review_desk_mcp_entry(&json!({
+            "command": "review-desk",
+            "args": ["mcp", "--repo-root", "/repo", "--timeout-ms", "60000"]
+        })));
+    }
+
+    #[test]
+    fn detects_manual_codex_review_desk_server_variants_without_false_positives() {
+        assert!(has_manual_codex_review_desk_server(
+            "[mcp_servers.review-desk]\ncommand = \"custom\"\n"
+        ));
+        assert!(has_manual_codex_review_desk_server(
+            "[mcp_servers.\"review-desk\"]\ncommand = \"custom\"\n"
+        ));
+        assert!(has_manual_codex_review_desk_server(
+            "[mcp_servers.'review-desk'] # manual\ncommand = \"custom\"\n"
+        ));
+        assert!(has_manual_codex_review_desk_server(
+            "[mcp_servers.review-desk.env]\nFOO = \"bar\"\n"
+        ));
+        assert!(has_manual_codex_review_desk_server(
+            "[mcp_servers]\nreview-desk = { command = \"custom\" }\n"
+        ));
+        assert!(has_manual_codex_review_desk_server(
+            "mcp_servers.\"review-desk\".command = \"custom\"\n"
+        ));
+
+        assert!(!has_manual_codex_review_desk_server(
+            "# [mcp_servers.review-desk]\n[mcp_servers.other]\ncommand = \"other\"\n"
+        ));
+        assert!(!has_manual_codex_review_desk_server(
+            "prompt = \"\"\"\n[mcp_servers.review-desk]\n\"\"\"\n[mcp_servers.other]\ncommand = \"other\"\n"
+        ));
+    }
+
+    #[test]
+    fn codex_managed_block_parser_handles_legacy_rust_debug_escapes() {
+        let legacy = "\n[mcp_servers.review-desk]\ncommand = \"review-desk\"\nargs = [\"mcp\", \"--repo-root\", \"/tmp/caf\\u{e9}\"]\n";
+        let parsed = parse_codex_managed_block(legacy).expect("parse legacy block");
+        assert_eq!(parsed.command, "review-desk");
+        assert_eq!(parsed.roots, vec!["/tmp/café"]);
+        assert_eq!(parsed.database, None);
+    }
+
+    #[test]
+    fn codex_reversed_markers_are_skipped_without_panicking() {
+        let dir =
+            std::env::temp_dir().join(format!("review-desk-codex-reversed-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let config = dir.join("config.toml");
+        fs::write(&config, format!("{MCP_END}\n{MCP_START}\n")).unwrap();
+        let outcome = codex_mcp_update(&config, &dir, "review-desk", None, false).unwrap();
+        assert_eq!(outcome.action, Action::Skipped);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

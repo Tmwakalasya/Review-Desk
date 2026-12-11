@@ -15,6 +15,23 @@ final class OnboardingTests: XCTestCase {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         return url
     }
+    private func isolateAgentConfigHomes(in root: URL) throws -> (claude: URL, codex: URL, restore: () -> Void) {
+        let claude = root.appendingPathComponent(".git/claude-config", isDirectory: true)
+        let codex = root.appendingPathComponent(".git/codex-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: codex, withIntermediateDirectories: true)
+        let previousClaude = getenv("CLAUDE_CONFIG_DIR").map { String(cString: $0) }
+        let previousCodex = getenv("CODEX_HOME").map { String(cString: $0) }
+        setenv("CLAUDE_CONFIG_DIR", claude.path, 1)
+        setenv("CODEX_HOME", codex.path, 1)
+        let restore = {
+            if let previousClaude { setenv("CLAUDE_CONFIG_DIR", previousClaude, 1) }
+            else { unsetenv("CLAUDE_CONFIG_DIR") }
+            if let previousCodex { setenv("CODEX_HOME", previousCodex, 1) }
+            else { unsetenv("CODEX_HOME") }
+        }
+        return (claude, codex, restore)
+    }
     private func run(_ executable: String, _ args: [String], db: String? = nil) throws -> String {
         let process = Process(); process.executableURL = URL(fileURLWithPath: executable); process.arguments = args
         if let db { var env = ProcessInfo.processInfo.environment; env["REVIEW_DESK_DB"] = db; process.environment = env }
@@ -70,6 +87,7 @@ final class OnboardingTests: XCTestCase {
     func testProjectSetupPreviewsPreservesRulesAndWaitsForANewReview() throws {
         let dir = try temporary(); defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("Cleanup failed: \(error)") } }
         _ = try run("/usr/bin/git", ["init", "--quiet", dir.path])
+        let homes = try isolateAgentConfigHomes(in: dir); defer { homes.restore() }
         let rules = dir.appendingPathComponent("AGENTS.md")
         let original = "# Existing instructions\nKeep these.\nThis project implements `review-desk submit` and `review-desk feedback`.\n"
         try original.write(to: rules, atomically: true, encoding: .utf8)
@@ -78,13 +96,17 @@ final class OnboardingTests: XCTestCase {
         _ = try run(cli, ["submit", "--repo", dir.path, "--title", "Existing review"], db: db)
         real.refreshList()
         let setup = ProjectSetup(command: cli, database: db); setup.agent = .both; setup.project = dir
+        XCTAssertFalse(setup.includeMCP)
         setup.preview()
         XCTAssertNil(setup.error); XCTAssertNotNil(setup.plan); XCTAssertNotNil(setup.cliVersion)
+        XCTAssertEqual(setup.plan?.mcp, false)
         XCTAssertEqual(try String(contentsOf: rules, encoding: .utf8), original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("CLAUDE.md").path))
         setup.apply(existingReviews: real.reviews)
         XCTAssertNil(setup.error); XCTAssertTrue(setup.configured)
         XCTAssertTrue(try String(contentsOf: rules, encoding: .utf8).hasPrefix(original))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".mcp.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: homes.codex.appendingPathComponent("config.toml").path))
         setup.observe(real.reviews); XCTAssertNil(setup.receivedReviewID)
         _ = try run(cli, ["submit", "--repo", dir.path, "--title", "First connected review"], db: db)
         real.refreshList(); setup.observe(real.reviews)
@@ -94,6 +116,7 @@ final class OnboardingTests: XCTestCase {
     func testSetupRefusesStalePreviewAndReportsMissingCLI() throws {
         let dir = try temporary(); defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("Cleanup failed: \(error)") } }
         _ = try run("/usr/bin/git", ["init", "--quiet", dir.path])
+        let homes = try isolateAgentConfigHomes(in: dir); defer { homes.restore() }
         let setup = ProjectSetup(command: cli); setup.agent = .codex; setup.project = dir
         setup.preview(); XCTAssertNotNil(setup.plan)
         try "New user instructions\n".write(to: dir.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
@@ -112,15 +135,8 @@ final class OnboardingTests: XCTestCase {
         let dir = try temporary()
         defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("Cleanup failed: \(error)") } }
         _ = try run("/usr/bin/git", ["init", "--quiet", dir.path])
-        let config = dir.appendingPathComponent(".git/claude-config")
-        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
-        let previousConfig = getenv("CLAUDE_CONFIG_DIR").map { String(cString: $0) }
-        setenv("CLAUDE_CONFIG_DIR", config.path, 1)
-        defer {
-            if let previousConfig { setenv("CLAUDE_CONFIG_DIR", previousConfig, 1) }
-            else { unsetenv("CLAUDE_CONFIG_DIR") }
-        }
-        let settings = config.appendingPathComponent("settings.json")
+        let homes = try isolateAgentConfigHomes(in: dir); defer { homes.restore() }
+        let settings = homes.claude.appendingPathComponent("settings.json")
         let original = #"{"model":"sonnet","permissions":{"allow":["Bash(git status)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo existing"}]}]}}"#
         try original.write(to: settings, atomically: true, encoding: .utf8)
         let db = dir.appendingPathComponent(".git/reviews.db").path
@@ -170,5 +186,72 @@ final class OnboardingTests: XCTestCase {
         setup.preview()
         XCTAssertFalse(try XCTUnwrap(setup.plan).steps.contains { $0.path == settings.path })
         XCTAssertEqual(try Data(contentsOf: settings), installed)
+    }
+
+    func testMCPSetupIsOptInWritesBothConfigsAndIsIdempotent() throws {
+        let dir = try temporary()
+        defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("Cleanup failed: \(error)") } }
+        _ = try run("/usr/bin/git", ["init", "--quiet", dir.path])
+        let homes = try isolateAgentConfigHomes(in: dir); defer { homes.restore() }
+        let db = dir.appendingPathComponent(".git/reviews.db").path
+        let mcpJSON = dir.appendingPathComponent(".mcp.json")
+        let codexConfig = homes.codex.appendingPathComponent("config.toml")
+
+        let setup = ProjectSetup(command: cli, database: db)
+        setup.agent = .both
+        setup.project = dir
+        XCTAssertFalse(setup.includeMCP)
+
+        // Default preview does not include MCP files and preview copy does not claim MCP changes.
+        setup.preview()
+        XCTAssertNil(setup.error)
+        let defaultPlan = try XCTUnwrap(setup.plan)
+        XCTAssertFalse(defaultPlan.mcp)
+        XCTAssertFalse(ProjectSetupView.previewSummary(for: defaultPlan).contains("MCP"))
+        XCTAssertFalse(defaultPlan.steps.contains { URL(fileURLWithPath: $0.path).lastPathComponent == ".mcp.json" })
+        XCTAssertFalse(defaultPlan.steps.contains { URL(fileURLWithPath: $0.path).lastPathComponent == "config.toml" })
+
+        // Opting in invalidates the previous preview and plans both .mcp.json and $CODEX_HOME/config.toml.
+        setup.includeMCP = true
+        XCTAssertNil(setup.plan)
+        setup.preview()
+        XCTAssertNil(setup.error)
+        let mcpPlan = try XCTUnwrap(setup.plan)
+        XCTAssertTrue(mcpPlan.mcp)
+        XCTAssertTrue(ProjectSetupView.previewSummary(for: mcpPlan).contains("MCP"))
+        func canonicalPath(_ url: URL) -> String {
+            url.deletingLastPathComponent().resolvingSymlinksInPath()
+                .appendingPathComponent(url.lastPathComponent).path
+        }
+        let mcpPaths = Set(mcpPlan.steps.map { canonicalPath(URL(fileURLWithPath: $0.path)) })
+        XCTAssertTrue(mcpPaths.contains(canonicalPath(mcpJSON)))
+        XCTAssertTrue(mcpPaths.contains(canonicalPath(codexConfig)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mcpJSON.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: codexConfig.path))
+
+        // Applying writes both MCP configs, and a subsequent preview is completely unchanged for both agents.
+        setup.apply(existingReviews: [])
+        XCTAssertNil(setup.error)
+        XCTAssertTrue(setup.configured)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mcpJSON.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: codexConfig.path))
+        let mcpData = try Data(contentsOf: mcpJSON)
+        let mcpObject = try XCTUnwrap(JSONSerialization.jsonObject(with: mcpData) as? [String: Any])
+        let servers = try XCTUnwrap(mcpObject["mcpServers"] as? [String: Any])
+        XCTAssertNotNil(servers["review-desk"])
+        let codexText = try String(contentsOf: codexConfig, encoding: .utf8)
+        XCTAssertTrue(codexText.contains("review-desk"))
+
+        setup.preview()
+        XCTAssertNil(setup.error)
+        let rerunPlan = try XCTUnwrap(setup.plan)
+        XCTAssertTrue(rerunPlan.mcp)
+        XCTAssertTrue(rerunPlan.steps.allSatisfy { $0.action == "unchanged" })
+
+        // Step action badge handles all actions including "removed".
+        XCTAssertEqual(ProjectSetupView.stepActionLabel(for: SetupFile(path: "/tmp/.mcp.json", action: "removed", detail: "", before: "{}", after: nil)), "Will remove")
+        XCTAssertEqual(ProjectSetupView.stepActionLabel(for: SetupFile(path: "/tmp/.mcp.json", action: "unchanged", detail: "", before: "{}", after: nil)), "Up to date")
+        XCTAssertEqual(ProjectSetupView.stepActionLabel(for: SetupFile(path: "/tmp/.mcp.json", action: "created", detail: "", before: nil, after: "{}")), "Will create")
+        XCTAssertEqual(ProjectSetupView.stepActionLabel(for: SetupFile(path: "/tmp/.mcp.json", action: "updated", detail: "", before: "{}", after: "{}")), "Will update")
     }
 }

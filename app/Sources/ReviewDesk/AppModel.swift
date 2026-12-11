@@ -83,6 +83,9 @@ final class AppModel {
     var loaded = false
 
     @ObservationIgnored private var polling: Task<Void, Never>?
+    @ObservationIgnored private var lastRevision: String?
+    @ObservationIgnored private var detailReloadNeeded = false
+    @ObservationIgnored private(set) var pollReloadCount = 0
     /// App-level effects receive only successful inbox reads. Tutorial models
     /// have no listener, so their sample reviews never affect system alerts.
     @ObservationIgnored var onReviewsChanged: (([ReviewSummary]) -> Void)?
@@ -99,7 +102,7 @@ final class AppModel {
     var canComment: Bool {
         isLatestRound && review?.status != .closed && round?.info.verdict == nil
     }
-    var canDecide: Bool { isLatestRound && review?.status == .needsReview }
+    var canDecide: Bool { canComment && review?.status == .needsReview }
     var canApprove: Bool { canDecide && (!isTutorial || (round?.info.number ?? 0) > 1) }
     var canRequestChanges: Bool { canDecide && !(round?.comments.isEmpty ?? true) }
     var showingInterdiff: Bool { onlySinceLastRound && interdiff != nil }
@@ -177,21 +180,40 @@ final class AppModel {
         }
     }
 
-    func refreshList() {
+    @discardableResult
+    func refreshList() -> Bool {
         do {
             reviews = try call(["op": "list", "all": true])
             loaded = true
             if !isTutorial { onReviewsChanged?(reviews) }
+            return true
         } catch {
             show(error)
+            return false
         }
     }
 
     func poll() {
-        refreshList()
-        // Timestamps have second precision, and viewed changes do not bump them.
-        // Always refresh the selected detail, also retrying previous read failures.
-        if selectedReviewID != nil { reload(keepPosition: true) }
+        do {
+            let current: StoreRevision = try call(["op": "revision"])
+            if loaded && !detailReloadNeeded && current.revision == lastRevision {
+                return
+            }
+            pollReloadCount += 1
+            let listOK = refreshList()
+            // Timestamps have second precision, and viewed changes do not bump them.
+            // Refresh the selected detail whenever the store revision changed or a prior load failed.
+            let detailOK = selectedReviewID == nil ? true : reload(keepPosition: true)
+            if listOK && detailOK {
+                lastRevision = current.revision
+                detailReloadNeeded = false
+            } else {
+                detailReloadNeeded = true
+            }
+        } catch {
+            detailReloadNeeded = true
+            show(error)
+        }
     }
 
     /// Navigation and decisions must never silently discard or retarget text.
@@ -214,11 +236,13 @@ final class AppModel {
         selectedFile = nil
         draft = nil
         if id != nil { reload(keepPosition: false) }
+        else { detailReloadNeeded = false }
     }
 
-    func reload(keepPosition: Bool) {
-        guard let id = selectedReviewID else { return }
-        if !keepPosition && protectDraft() { return }
+    @discardableResult
+    func reload(keepPosition: Bool) -> Bool {
+        guard let id = selectedReviewID else { return true }
+        if !keepPosition && protectDraft() { return false }
         let previousReview = review, previousRound = selectedRound
         let previousMode = onlySinceLastRound
         do {
@@ -232,7 +256,8 @@ final class AppModel {
             if keepPosition, newRound, let draft {
                 show("Round \(fresh.latestNumber) arrived while you were writing on round \(draft.round).")
                 try loadRound(keepFile: selectedFile)
-                return
+                detailReloadNeeded = false
+                return true
             }
             if !keepPosition || wasOnLatest { selectedRound = fresh.latestNumber }
             // A new round opens on what changed since the last one you saw.
@@ -240,10 +265,14 @@ final class AppModel {
                 onlySinceLastRound = fresh.latestNumber > 1
             }
             try loadRound(keepFile: keepPosition && !newRound ? selectedFile : nil)
+            detailReloadNeeded = false
+            return true
         } catch {
             review = previousReview; selectedRound = previousRound
             onlySinceLastRound = previousMode
+            detailReloadNeeded = true
             show(error)
+            return false
         }
     }
 

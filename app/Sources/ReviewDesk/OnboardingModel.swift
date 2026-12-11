@@ -47,6 +47,8 @@ final class ProjectSetup {
     /// Claude Code hooks that keep a session from finishing until its review
     /// is approved. They go in Claude Code's user settings, so they cover every project.
     var requireApproval = false { didSet { invalidate() } }
+    /// Configure the Review Desk MCP server for the selected agent(s).
+    var includeMCP = false { didSet { invalidate() } }
     var project: URL? { didSet { invalidate() } }
     var plan: SetupPlan?
     var configured = false
@@ -105,7 +107,7 @@ final class ProjectSetup {
             plan = try Core.call(["op": "setup_preview", "path": project.path,
                                   "agent": agent.rawValue, "command": command,
                                   "require_approval": requireApproval,
-                                  "mcp": true], database: database)
+                                  "mcp": includeMCP], database: database)
         } catch { self.error = error.localizedDescription }
     }
 

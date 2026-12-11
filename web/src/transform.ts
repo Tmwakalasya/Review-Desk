@@ -1,3 +1,6 @@
+export type DiffSide = "new" | "old";
+export type SideColumn = "left" | "right";
+
 export interface DiffRow {
   kind: "hunk" | "context" | "added" | "removed";
   oldLine?: number;
@@ -9,6 +12,16 @@ export interface SideBySideRow {
   kind: "hunk" | "pair";
   left?: DiffRow;
   right?: DiffRow;
+}
+
+export interface DiffCommentAnchor {
+  line?: number;
+  side?: DiffSide;
+}
+
+export interface DiffRowTarget {
+  line?: number;
+  side: DiffSide;
 }
 
 export function camelize(value: unknown): unknown {
@@ -89,4 +102,54 @@ export function toSideBySide(rows: DiffRow[]): SideBySideRow[] {
 
 export function isCommentableDiffRow(row: DiffRow | undefined): boolean {
   return row !== undefined && row.kind !== "hunk";
+}
+
+/** Resolve the line number and side targeted by a unified diff row. */
+export function unifiedRowTarget(row: DiffRow): DiffRowTarget {
+  return row.kind === "removed"
+    ? { line: row.oldLine, side: "old" }
+    : { line: row.newLine, side: "new" };
+}
+
+/** Resolve the line number and side targeted by a side-by-side cell. */
+export function sideCellTarget(row: DiffRow, column: SideColumn): DiffRowTarget {
+  return column === "left"
+    ? { line: row.oldLine, side: "old" }
+    : { line: row.newLine, side: "new" };
+}
+
+/** Tooltip text for a unified diff row. */
+export function unifiedRowTooltip(row: DiffRow): string {
+  return row.kind === "removed"
+    ? `Base line ${row.oldLine}`
+    : `Current line ${row.newLine}`;
+}
+
+/** Tooltip text for a side-by-side diff cell. */
+export function sideCellTooltip(row: DiffRow, column: SideColumn): string {
+  return column === "left"
+    ? `Base line ${row.oldLine}`
+    : `Current line ${row.newLine}`;
+}
+
+/** Match a comment to a unified diff row without cross-side leaks. */
+export function matchesUnifiedComment(row: DiffRow, comment: DiffCommentAnchor): boolean {
+  if (!isCommentableDiffRow(row) || comment.line === undefined) return false;
+  if (row.kind === "removed") {
+    return comment.side === "old" && comment.line === row.oldLine;
+  }
+  return comment.side !== "old" && comment.line === row.newLine;
+}
+
+/** Match a comment strictly to the appropriate side-by-side column. */
+export function matchesSideComment(
+  row: DiffRow | undefined,
+  column: SideColumn,
+  comment: DiffCommentAnchor,
+): boolean {
+  if (!isCommentableDiffRow(row) || !row || comment.line === undefined) return false;
+  if (column === "left") {
+    return comment.side === "old" && comment.line === row.oldLine;
+  }
+  return comment.side !== "old" && comment.line === row.newLine;
 }

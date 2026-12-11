@@ -487,36 +487,38 @@ impl Store {
         if found > current {
             return Err(too_new(path, found, current).into());
         }
-        if (1..current).contains(&found) {
-            back_up(&conn, path, found)?;
-        }
-        // Another process may be creating or upgrading the schema at the same
-        // moment, so decide again under the write lock.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > current {
-            return Err(too_new(path, version, current).into());
-        }
-        if version < current {
-            if version == 0 {
-                tx.execute_batch(SCHEMA)?;
+        if found < current {
+            if (1..current).contains(&found) {
+                back_up(&conn, path, found)?;
             }
-            for (index, migration) in migrations
-                .iter()
-                .enumerate()
-                .skip((version.max(1) - 1) as usize)
-            {
-                tx.execute_batch(migration).map_err(|error| {
-                    format!(
-                        "Upgrading {} to schema version {} failed: {error}",
-                        path.display(),
-                        index + 2
-                    )
-                })?;
+            // Another process may be creating or upgrading the schema at the same
+            // moment, so decide again under the write lock.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if version > current {
+                return Err(too_new(path, version, current).into());
             }
-            tx.pragma_update(None, "user_version", current)?;
+            if version < current {
+                if version == 0 {
+                    tx.execute_batch(SCHEMA)?;
+                }
+                for (index, migration) in migrations
+                    .iter()
+                    .enumerate()
+                    .skip((version.max(1) - 1) as usize)
+                {
+                    tx.execute_batch(migration).map_err(|error| {
+                        format!(
+                            "Upgrading {} to schema version {} failed: {error}",
+                            path.display(),
+                            index + 2
+                        )
+                    })?;
+                }
+                tx.pragma_update(None, "user_version", current)?;
+            }
+            tx.commit()?;
         }
-        tx.commit()?;
         Ok(Self { conn })
     }
 
@@ -582,6 +584,12 @@ impl Store {
             Status::NeedsReview | Status::ChangesRequested => {}
         }
         let latest = review.latest()?;
+        if latest.verdict == Some(Verdict::Approved) {
+            return Err(format!(
+                "Review #{review_id} is already approved. Start a new review for more work."
+            )
+            .into());
+        }
         if let Some(expected) = expected_round
             && latest.number != expected
         {
@@ -617,7 +625,7 @@ impl Store {
         let rounds = review
             .rounds
             .iter()
-            .map(|round| self.round(id, Some(round.number)))
+            .map(|round| self.round_stored(id, Some(round.number)))
             .collect::<Result<Vec<_>>>()?;
         Ok(ReviewExport {
             format: "review-desk.review-export",
@@ -694,6 +702,7 @@ impl Store {
              JOIN rounds latest ON latest.review_id = r.id
               AND latest.number = (SELECT MAX(number) FROM rounds y WHERE y.review_id = r.id)
              WHERE r.closed_at IS NULL
+               AND latest.verdict IS DISTINCT FROM 'approved'
                AND latest.session = ?1
              ORDER BY r.id",
         )?;
@@ -746,14 +755,7 @@ impl Store {
             let ((id, title, repo_root, agent), (updated_at, closed_at, rounds, verdict, files)) =
                 row?;
             let parsed_verdict = Verdict::parse(verdict)?;
-            let status = if parsed_verdict == Some(Verdict::Approved) {
-                // Approved status is conditional on the live repository still
-                // matching the approved snapshot. Reuse the same check as the
-                // detail view so the inbox cannot hide a stale approval.
-                load_review(&self.conn, id)?.status
-            } else {
-                Status::derive(closed_at, parsed_verdict)
-            };
+            let status = Status::derive(closed_at, parsed_verdict);
             if include_done || matches!(status, Status::NeedsReview | Status::ChangesRequested) {
                 reviews.push(ReviewSummary {
                     id,
@@ -770,11 +772,67 @@ impl Store {
         Ok(reviews)
     }
 
+    /// A fast, read-only revision token that changes whenever review data in
+    /// the database changes, allowing background pollers to skip full reloads
+    /// when idle.
+    pub fn revision(&self) -> Result<String> {
+        let data_version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        let evidence_sql = if has_table(&self.conn, "evidence")? {
+            "(SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) FROM evidence)"
+        } else {
+            "'0:0'"
+        };
+        let sql = format!(
+            "SELECT
+                (SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COALESCE(MAX(updated_at), 0) || ':' || COUNT(closed_at) FROM reviews),
+                (SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || COUNT(verdict) || ':' || COALESCE(MAX(verdict_at), 0) FROM rounds),
+                (SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) FROM comments),
+                (SELECT COALESCE(SUM(viewed), 0) || ':' || COALESCE(SUM(CASE WHEN viewed != 0 THEN id ELSE 0 END), 0) FROM round_files),
+                {evidence_sql}"
+        );
+        let (reviews, rounds, comments, viewed, evidence): (
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = self.conn.query_row(&sql, [], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        Ok(format!(
+            "{data_version}|{reviews}|{rounds}|{comments}|{viewed}|{evidence}"
+        ))
+    }
+
+    /// A round loaded purely from SQLite without inspecting the live working
+    /// tree. Used for interdiffs, exports, and historical lookups.
+    pub fn round_stored(&self, review_id: i64, number: Option<i64>) -> Result<Round> {
+        self.load_round(review_id, number, false)
+    }
+
     /// A round with its files and comments; the latest round when `number` is `None`.
     pub fn round(&self, review_id: i64, number: Option<i64>) -> Result<Round> {
+        self.load_round(review_id, number, true)
+    }
+
+    fn load_round(
+        &self,
+        review_id: i64,
+        number: Option<i64>,
+        check_live_snapshot: bool,
+    ) -> Result<Round> {
         let review = self.review(review_id)?;
+        let latest = review.latest()?;
         let info = match number {
-            None => review.latest()?.clone(),
+            None => latest.clone(),
             Some(number) => review
                 .rounds
                 .iter()
@@ -787,17 +845,27 @@ impl Store {
         let evidence = load_evidence(
             &self.conn,
             info.id,
-            review.rounds.last().map(|round| round.id),
+            Some(latest.id),
             info.snapshot_digest.as_deref(),
         )?;
-        let current_snapshot_digest = current_snapshot_digest(&review.repo_root, &info.base)
-            .ok()
-            .flatten();
+        let should_check_live = check_live_snapshot
+            && info.number == latest.number
+            && review.status == Status::NeedsReview
+            && info.verdict.is_none()
+            && Path::new(&review.repo_root).exists();
+        let current_snapshot_digest = if should_check_live {
+            current_snapshot_digest(&review.repo_root, &info.base)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let attention = attention_signals(
             &info,
             &files,
             &comments,
             &evidence,
+            should_check_live,
             current_snapshot_digest.as_deref(),
         );
         Ok(Round {
@@ -915,6 +983,27 @@ impl Store {
         verdict: Verdict,
         note: Option<&str>,
     ) -> Result<()> {
+        // Check live working-tree freshness before opening BEGIN IMMEDIATE so
+        // Git capture never holds the SQLite write lock.
+        let live_digest = if verdict == Verdict::Approved {
+            let pre_review = load_review(&self.conn, review_id)?;
+            let pre_round = round_on_screen(&pre_review, round)?;
+            undecided(review_id, pre_round)?;
+            let current = current_snapshot_digest(&pre_review.repo_root, &pre_round.base)?;
+            if let (Some(expected), Some(current)) =
+                (pre_round.snapshot_digest.as_deref(), current.as_deref())
+                && expected != current
+            {
+                return Err(format!(
+                    "The repository changed since round {} was captured. Read and submit the current snapshot before approving.",
+                    pre_round.number
+                )
+                .into());
+            }
+            current
+        } else {
+            None
+        };
         let now = now()?;
         let tx = self
             .conn
@@ -926,8 +1015,8 @@ impl Store {
         let round = round_on_screen(&review, round)?;
         undecided(review_id, round)?;
         if verdict == Verdict::Approved
-            && let Some(current) = current_snapshot_digest(&review.repo_root, &round.base)?
-            && round.snapshot_digest.as_deref() != Some(current.as_str())
+            && let Some(current) = live_digest.as_deref()
+            && round.snapshot_digest.as_deref() != Some(current)
         {
             return Err(format!(
                 "The repository changed since round {} was captured. Read and submit the current snapshot before approving.",
@@ -1027,14 +1116,27 @@ impl Store {
 
     pub fn close(&mut self, review_id: i64) -> Result<()> {
         let now = now()?;
-        let changed = self.conn.execute(
-            "UPDATE reviews SET closed_at = COALESCE(closed_at, ?1), updated_at = ?1 WHERE id = ?2",
-            params![now, review_id],
-        )?;
-        if changed == 0 {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT closed_at FROM reviews WHERE id = ?1",
+                [review_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(closed_at) = existing else {
             return Err(format!("Review #{review_id} does not exist.").into());
+        };
+        if closed_at.is_none() {
+            tx.execute(
+                "UPDATE reviews SET closed_at = ?1, updated_at = ?1 WHERE id = ?2 AND closed_at IS NULL",
+                params![now, review_id],
+            )?;
+            crate::metrics::record_event(&tx, crate::metrics::Event::ReviewClosed, now)?;
         }
-        crate::metrics::record_event(&self.conn, crate::metrics::Event::ReviewClosed, now)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1413,14 +1515,7 @@ fn load_review(conn: &Connection, id: i64) -> Result<Review> {
     let (title, request, look_for, repo_root, agent, created_at, updated_at, closed_at) =
         row.ok_or_else(|| format!("Review #{id} does not exist."))?;
     let rounds = load_rounds(conn, id)?;
-    let mut status = Status::derive(closed_at, rounds.last().and_then(|round| round.verdict));
-    if status == Status::Approved
-        && let Some(round) = rounds.last()
-        && let Some(current) = current_snapshot_digest(&repo_root, &round.base)?
-        && round.snapshot_digest.as_deref() != Some(current.as_str())
-    {
-        status = Status::NeedsReview;
-    }
+    let status = Status::derive(closed_at, rounds.last().and_then(|round| round.verdict));
     Ok(Review {
         id,
         title,
@@ -1619,6 +1714,7 @@ fn attention_signals(
     files: &[RoundFile],
     comments: &[Comment],
     evidence: &[Evidence],
+    check_live_snapshot: bool,
     current_snapshot_digest: Option<&str>,
 ) -> Vec<AttentionSignal> {
     let mut signals = Vec::new();
@@ -1632,7 +1728,10 @@ fn attention_signals(
         });
     };
 
-    if let Some(captured) = info.snapshot_digest.as_deref() {
+    if check_live_snapshot
+        && info.verdict.is_none()
+        && let Some(captured) = info.snapshot_digest.as_deref()
+    {
         match current_snapshot_digest {
             Some(current) if current != captured => add(
                 "snapshot_changed",

@@ -1,27 +1,3 @@
-cat >> .gitignore <<'EOF'
-# Internal company files (keep private)
-company/
-docs/strategy.md
-ROADMAP.md
-AGENTS.md
-
-# Secrets and signing
-.env
-.env.*
-*.db
-*.p12
-*.p8
-*.pem
-*.key
-*.mobileprovision
-notarytool-profile*
-
-# Personal Codex overrides
-.codex/*.local.toml
-EOF
-
-node_modules/
-
 /target/
 /build/
 /app/.build/
@@ -29,3 +5,14 @@ node_modules/
 /review-desk-*.html
 .DS_Store
 /dist/
+node_modules/
+
+# Secrets and signing
+.env
+.env.*
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision
+notarytool-profile*

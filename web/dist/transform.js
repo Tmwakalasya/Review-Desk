@@ -80,3 +80,45 @@ export function toSideBySide(rows) {
 export function isCommentableDiffRow(row) {
     return row !== undefined && row.kind !== "hunk";
 }
+/** Resolve the line number and side targeted by a unified diff row. */
+export function unifiedRowTarget(row) {
+    return row.kind === "removed"
+        ? { line: row.oldLine, side: "old" }
+        : { line: row.newLine, side: "new" };
+}
+/** Resolve the line number and side targeted by a side-by-side cell. */
+export function sideCellTarget(row, column) {
+    return column === "left"
+        ? { line: row.oldLine, side: "old" }
+        : { line: row.newLine, side: "new" };
+}
+/** Tooltip text for a unified diff row. */
+export function unifiedRowTooltip(row) {
+    return row.kind === "removed"
+        ? `Base line ${row.oldLine}`
+        : `Current line ${row.newLine}`;
+}
+/** Tooltip text for a side-by-side diff cell. */
+export function sideCellTooltip(row, column) {
+    return column === "left"
+        ? `Base line ${row.oldLine}`
+        : `Current line ${row.newLine}`;
+}
+/** Match a comment to a unified diff row without cross-side leaks. */
+export function matchesUnifiedComment(row, comment) {
+    if (!isCommentableDiffRow(row) || comment.line === undefined)
+        return false;
+    if (row.kind === "removed") {
+        return comment.side === "old" && comment.line === row.oldLine;
+    }
+    return comment.side !== "old" && comment.line === row.newLine;
+}
+/** Match a comment strictly to the appropriate side-by-side column. */
+export function matchesSideComment(row, column, comment) {
+    if (!isCommentableDiffRow(row) || !row || comment.line === undefined)
+        return false;
+    if (column === "left") {
+        return comment.side === "old" && comment.line === row.oldLine;
+    }
+    return comment.side !== "old" && comment.line === row.newLine;
+}
