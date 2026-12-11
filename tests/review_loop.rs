@@ -685,6 +685,23 @@ fn attention_map_is_advisory_and_tracks_review_state() {
     store.add_round(id, None, None, &next).unwrap();
     let old = store.round(id, Some(1)).unwrap();
     assert!(old.attention.iter().any(|s| s.code == "stale_evidence"));
+    assert_eq!(old.current_snapshot_digest, None);
+    assert!(
+        !old.attention
+            .iter()
+            .any(|s| s.code == "snapshot_changed" || s.code == "snapshot_unavailable")
+    );
+
+    store.set_verdict(id, 2, Verdict::Approved, None).unwrap();
+    repo.write("a.txt", "four\n");
+    let approved_round = store.round(id, Some(2)).unwrap();
+    assert_eq!(approved_round.current_snapshot_digest, None);
+    assert!(
+        !approved_round
+            .attention
+            .iter()
+            .any(|s| s.code == "snapshot_changed" || s.code == "snapshot_unavailable")
+    );
 }
 
 #[test]
@@ -744,4 +761,173 @@ fn bridge_answers_the_app_in_json() {
     );
     assert!(call(r#"{"op":"nope"}"#)["error"].is_string());
     assert!(call(r#"{"op":"interdiff","id":1,"number":1}"#)["error"].is_string());
+}
+
+#[test]
+fn bridge_revision_tracks_mutations_and_interdiff_uses_stored_rounds() {
+    use review_desk::bridge::handle;
+    let repo = Repository::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit();
+    repo.write("a.txt", "one\n2\n");
+    let desk = Desk::new(&repo);
+    let call = |request: &str| -> serde_json::Value {
+        serde_json::from_str(&handle(&desk.db, request)).unwrap()
+    };
+    let rev = || {
+        call(r#"{"op":"revision"}"#)["ok"]["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    let r0 = rev();
+    assert_eq!(rev(), r0);
+
+    desk.ok(&["submit", "--title", "Revision test"]);
+    let r1 = rev();
+    assert_ne!(r1, r0);
+    assert_eq!(rev(), r1);
+
+    let added = call(r#"{"op":"comment","id":1,"round":1,"body":"Check this"}"#);
+    let comment_id = added["ok"]["id"].as_i64().unwrap();
+    let r2 = rev();
+    assert_ne!(r2, r1);
+
+    assert!(
+        call(r#"{"op":"viewed","id":1,"round":1,"path":"a.txt","viewed":true}"#)["ok"].is_object()
+    );
+    let r3 = rev();
+    assert_ne!(r3, r2);
+
+    assert!(
+        call(&format!(
+            r#"{{"op":"delete_comment","id":1,"round":1,"comment":{comment_id}}}"#
+        ))["ok"]
+            .is_object()
+    );
+    let r4 = rev();
+    assert_ne!(r4, r3);
+
+    assert!(
+        call(
+            r#"{"op":"verdict","id":1,"round":1,"verdict":"changes_requested","note":"Please tweak"}"#
+        )["ok"]
+            .is_object()
+    );
+    let r5 = rev();
+    assert_ne!(r5, r4);
+
+    repo.write("a.txt", "one\ntwo fixed\n");
+    desk.ok(&["submit", "--review", "1", "--summary", "Fixed"]);
+    let r6 = rev();
+    assert_ne!(r6, r5);
+
+    let round2_digest =
+        call(r#"{"op":"round","id":1,"number":2}"#)["ok"]["info"]["snapshot_digest"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    assert!(
+        call(&format!(
+            r#"{{"op":"evidence","review_id":1,"round":2,"digest":"{round2_digest}","provider":"cargo","check":"unit","result":"passed","started_at":1,"finished_at":2}}"#
+        ))["ok"]["evidence_id"]
+            .is_i64()
+    );
+    let r6_ev = rev();
+    assert_ne!(r6_ev, r6);
+
+    // Even if the live repo later exceeds MAX_FILES, interdiff and export read
+    // only stored rounds without invoking Git.
+    fs::create_dir_all(repo.0.join("bulk")).unwrap();
+    for i in 0..305 {
+        repo.write(&format!("bulk/f{i}.txt"), "x\n");
+    }
+    let interdiff = call(r#"{"op":"interdiff","id":1,"number":2}"#);
+    assert_eq!(interdiff["ok"]["earlier"], 1);
+    assert_eq!(interdiff["ok"]["files"][0]["path"], "a.txt");
+    let exported = Store::open(&desk.db).unwrap().export_review(1).unwrap();
+    assert_eq!(exported.rounds.len(), 2);
+    assert!(
+        exported
+            .rounds
+            .iter()
+            .all(|round| round.current_snapshot_digest.is_none())
+    );
+
+    assert!(call(r#"{"op":"close","id":1}"#)["ok"].is_object());
+    let r7 = rev();
+    assert_ne!(r7, r6_ev);
+    // Idempotent close does not mutate revision or emit duplicate state changes.
+    assert!(call(r#"{"op":"close","id":1}"#)["ok"].is_object());
+    assert_eq!(rev(), r7);
+}
+
+#[test]
+fn v1_backfill_succeeds_with_deleted_repo_and_enforces_pre_approval_freshness() {
+    let deleted_repo = Repository::new();
+    deleted_repo.write("gone.txt", "before\n");
+    deleted_repo.commit();
+    deleted_repo.write("gone.txt", "after\n");
+    let deleted_snap = capture(&deleted_repo);
+
+    let live_repo = Repository::new();
+    live_repo.write("live.txt", "v1\n");
+    live_repo.commit();
+    live_repo.write("live.txt", "v2\n");
+    let live_snap = capture(&live_repo);
+
+    let db = live_repo.0.join(".git/v1-backfill.db");
+    let mut old = Store::open_with(&db, &[]).unwrap();
+    old.create_review(
+        &NewReview {
+            title: "Deleted repo review",
+            request: None,
+            look_for: &[],
+            agent: None,
+            summary: None,
+            session: None,
+        },
+        &deleted_snap,
+    )
+    .unwrap();
+    old.create_review(
+        &NewReview {
+            title: "Live repo review",
+            request: None,
+            look_for: &[],
+            agent: None,
+            summary: None,
+            session: None,
+        },
+        &live_snap,
+    )
+    .unwrap();
+    drop(old);
+
+    // Delete the first repository before upgrading and approving the second.
+    fs::remove_dir_all(&deleted_repo.0).unwrap();
+
+    let mut store = Store::open(&db).unwrap();
+    live_repo.write("live.txt", "v2-dirty\n");
+    let err = store
+        .set_verdict(2, 1, Verdict::Approved, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("changed since round"), "{err}");
+
+    live_repo.write("live.txt", "v2\n");
+    store.set_verdict(2, 1, Verdict::Approved, None).unwrap();
+
+    let r1 = store.review(1).unwrap();
+    let r2 = store.review(2).unwrap();
+    assert_eq!(
+        r1.rounds[0].snapshot_digest.as_deref().map(str::len),
+        Some(64)
+    );
+    assert_eq!(
+        r2.rounds[0].snapshot_digest.as_deref().map(str::len),
+        Some(64)
+    );
+    assert_eq!(r2.status, Status::Approved);
 }

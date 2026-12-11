@@ -62,11 +62,11 @@ pub fn record_event(conn: &Connection, event: Event, occurred_at: i64) -> Result
 }
 
 pub fn status(conn: &Connection) -> Result<Status> {
-    prune(conn, current_time()?)?;
+    let cutoff = retention_cutoff(current_time()?);
     let enabled = enabled(conn)?;
     let (event_count, oldest_event_at) = conn.query_row(
-        "SELECT COUNT(*), MIN(occurred_at) FROM metrics_events",
-        [],
+        "SELECT COUNT(*), MIN(occurred_at) FROM metrics_events WHERE occurred_at >= ?1",
+        [cutoff],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(Status {
@@ -129,8 +129,12 @@ fn insert(conn: &Connection, event: &str, occurred_at: i64) -> Result<()> {
     Ok(())
 }
 
+fn retention_cutoff(now: i64) -> i64 {
+    now.saturating_sub(RETENTION_DAYS * 24 * 60 * 60)
+}
+
 fn prune(conn: &Connection, now: i64) -> Result<()> {
-    let cutoff = now.saturating_sub(RETENTION_DAYS * 24 * 60 * 60);
+    let cutoff = retention_cutoff(now);
     conn.execute(
         "DELETE FROM metrics_events WHERE occurred_at < ?1",
         [cutoff],

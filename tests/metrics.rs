@@ -97,10 +97,10 @@ fn old_events_are_pruned_when_metrics_are_written() {
 }
 
 #[test]
-fn status_prunes_old_events_without_recording_a_new_event() {
-    let (repo, store) = setup();
+fn status_excludes_old_events_without_mutating_the_database() {
+    let (repo, mut store) = setup();
     let path = repo.0.join("metrics.db");
-    let conn = Connection::open(path).unwrap();
+    let conn = Connection::open(&path).unwrap();
     let old = now().unwrap() - RETENTION_DAYS * 24 * 60 * 60 - 1;
     conn.execute(
         "INSERT INTO metrics_events (event, occurred_at, app_version, platform)
@@ -110,7 +110,37 @@ fn status_prunes_old_events_without_recording_a_new_event() {
     .unwrap();
     drop(conn);
 
-    assert_eq!(store.metrics_status().unwrap().event_count, 2);
+    let ro =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let ro_status = review_desk::metrics::status(&ro).unwrap();
+    assert_eq!(ro_status.event_count, 2);
+    assert!(ro_status.oldest_event_at.unwrap() > old);
+    assert_eq!(store.metrics_status().unwrap(), ro_status);
+
+    // status() must be strictly read-only and leave the expired row untouched.
+    let raw_count: i64 = ro
+        .query_row("SELECT COUNT(*) FROM metrics_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(raw_count, 3);
+    drop(ro);
+
+    // Writes still prune expired rows.
+    store.record_metric_failure().unwrap();
+    let verify = Connection::open(&path).unwrap();
+    let pruned_count: i64 = verify
+        .query_row("SELECT COUNT(*) FROM metrics_events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(pruned_count, 3);
+}
+
+#[test]
+fn closing_an_already_closed_review_is_idempotent_for_metrics() {
+    let (_repo, mut store) = setup();
+    let before = store.metrics_status().unwrap().event_count;
+    store.close(1).unwrap();
+    assert_eq!(store.metrics_status().unwrap().event_count, before + 1);
+    store.close(1).unwrap();
+    assert_eq!(store.metrics_status().unwrap().event_count, before + 1);
 }
 
 #[cfg(unix)]

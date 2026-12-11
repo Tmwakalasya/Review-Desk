@@ -16,6 +16,25 @@ fn tutorial_completes_the_real_comment_revision_and_approval_loop() {
         response["ok"].clone()
     };
     let id = call(json!({"op":"tutorial_start"}))["id"].as_i64().unwrap();
+    let round1 = call(json!({"op":"round", "id":id, "number":1}));
+    let digest = round1["info"]["snapshot_digest"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert!(round1["current_snapshot_digest"].is_null());
+    let attention = round1["attention"].as_array().unwrap();
+    assert!(
+        !attention.iter().any(|signal| {
+            matches!(
+                signal["code"].as_str(),
+                Some("snapshot_unavailable" | "snapshot_changed")
+            )
+        }),
+        "tutorial should not report snapshot_unavailable/snapshot_changed: {attention:?}"
+    );
     let error = bridge::handle(&db, &json!({"op":"tutorial_advance", "id":id}).to_string());
     assert!(error.contains("request changes"));
     call(

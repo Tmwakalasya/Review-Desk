@@ -7,10 +7,9 @@ use serde::Serialize;
 use similar::TextDiff;
 use std::collections::HashMap;
 use std::fs;
-use std::hash::Hasher;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Each side of a file is kept up to this size so a viewer can show full context.
 pub const MAX_CONTENT: u64 = 512 * 1024;
@@ -106,30 +105,207 @@ pub struct Snapshot {
     pub files: Vec<FileChange>,
 }
 
-impl Snapshot {
-    /// A stable identity for the exact snapshot shown to the reviewer.
-    /// Git's object hash is used over a versioned, canonical JSON encoding;
-    /// this does not write anything to the repository.
-    pub fn digest(&self) -> Result<String> {
-        let mut encoded = b"review-desk snapshot v1\0".to_vec();
-        encoded.extend(serde_json::to_vec(self)?);
-        let root = Path::new(&self.root);
-        match run_with_input(
-            root,
-            &["hash-object", "--stdin"],
-            encoded.clone(),
-            MAX_GIT_OUTPUT,
-        ) {
-            Ok(output) => line(output),
-            // The built-in tutorial deliberately uses a synthetic repository
-            // path. Keep its deterministic identity without invoking Git.
-            Err(_error) if !root.exists() => {
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                hasher.write(&encoded);
-                Ok(format!("{:016x}", hasher.finish()))
-            }
-            Err(error) => Err(error),
+/// Minimal RFC 6234 SHA-256 hasher so snapshot and working-file digests are
+/// deterministic across platforms and Rust versions without invoking Git.
+struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffered: usize,
+    total_bytes: u64,
+}
+
+impl Sha256 {
+    const INITIAL: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: Self::INITIAL,
+            buffer: [0; 64],
+            buffered: 0,
+            total_bytes: 0,
         }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        if self.buffered > 0 {
+            let take = (64 - self.buffered).min(data.len());
+            self.buffer[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
+            self.buffered += take;
+            data = &data[take..];
+            if self.buffered == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffered = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block: [u8; 64] = data[..64].try_into().unwrap();
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffered = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        self.buffer[self.buffered] = 0x80;
+        self.buffered += 1;
+        if self.buffered > 56 {
+            self.buffer[self.buffered..64].fill(0);
+            let block = self.buffer;
+            self.compress(&block);
+            self.buffered = 0;
+        }
+        self.buffer[self.buffered..56].fill(0);
+        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buffer;
+        self.compress(&block);
+        let mut out = [0u8; 32];
+        for (chunk, word) in out.chunks_exact_mut(4).zip(self.state) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    fn finalize_hex(self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let bytes = self.finalize();
+        let mut out = String::with_capacity(64);
+        for byte in bytes {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        out
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (word, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {
+            *word = u32::from_be_bytes(chunk.try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for (&k, &word) in Self::K.iter().zip(w.iter()) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(k)
+                .wrapping_add(word);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, delta) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+}
+
+impl Snapshot {
+    /// A stable SHA-256 identity for the exact snapshot shown to the reviewer,
+    /// computed in-process over a versioned, canonical JSON encoding.
+    pub fn digest(&self) -> Result<String> {
+        let mut hasher = Sha256::new();
+        hasher.update(b"review-desk snapshot v1\0");
+        hasher.update(&serde_json::to_vec(self)?);
+        Ok(hasher.finalize_hex())
     }
 }
 
@@ -271,8 +447,18 @@ fn parse_raw(bytes: &[u8]) -> Result<Vec<Entry>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WorkingIdentity {
     Symlink(String),
-    Regular { length: u64, digest: u64 },
-    Other { directory: bool, length: u64 },
+    Regular {
+        length: u64,
+        digest: [u8; 32],
+    },
+    TooLarge {
+        length: u64,
+        modified: Option<SystemTime>,
+    },
+    Other {
+        directory: bool,
+        length: u64,
+    },
 }
 
 struct WorkingFile {
@@ -376,7 +562,65 @@ fn read_blobs(
     Ok(contents)
 }
 
-fn read_working_file(root: &Path, relative: &str) -> Result<WorkingFile> {
+#[derive(Debug)]
+enum BoundedRead {
+    WithinLimit {
+        bytes: Vec<u8>,
+        length: u64,
+        digest: [u8; 32],
+    },
+    TooLarge {
+        length: u64,
+    },
+}
+
+fn read_bounded_content(
+    mut reader: impl Read,
+    initial_capacity: usize,
+    deadline: Option<Instant>,
+) -> Result<BoundedRead> {
+    let mut bytes = Vec::with_capacity(initial_capacity.min(MAX_CONTENT as usize));
+    let mut hasher = Sha256::new();
+    let mut length: u64 = 0;
+    let mut keep_bytes = true;
+    let mut chunk = [0u8; 64 * 1024];
+    let max_read = MAX_CONTENT + 1;
+    while length < max_read {
+        check_deadline(deadline)?;
+        let limit = ((max_read - length) as usize).min(chunk.len());
+        let count = reader.read(&mut chunk[..limit])?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&chunk[..count]);
+        length += count as u64;
+        if keep_bytes {
+            if bytes.len() + count <= MAX_CONTENT as usize {
+                bytes.extend_from_slice(&chunk[..count]);
+            } else {
+                bytes.clear();
+                bytes.shrink_to_fit();
+                keep_bytes = false;
+            }
+        }
+    }
+    if length > MAX_CONTENT {
+        Ok(BoundedRead::TooLarge { length })
+    } else {
+        Ok(BoundedRead::WithinLimit {
+            bytes,
+            length,
+            digest: hasher.finalize(),
+        })
+    }
+}
+
+fn read_working_file(
+    root: &Path,
+    relative: &str,
+    deadline: Option<Instant>,
+) -> Result<WorkingFile> {
+    check_deadline(deadline)?;
     let path = root.join(relative);
     let metadata =
         fs::symlink_metadata(&path).map_err(|error| format!("Cannot read {relative}: {error}"))?;
@@ -399,37 +643,37 @@ fn read_working_file(root: &Path, relative: &str) -> Result<WorkingFile> {
             },
         });
     }
-    let mut file = fs::File::open(&path)?;
-    let mut bytes = Vec::new();
-    let mut digest = std::collections::hash_map::DefaultHasher::new();
-    let mut length = 0;
-    let mut chunk = [0; 64 * 1024];
-    loop {
-        let count = file.read(&mut chunk)?;
-        if count == 0 {
-            break;
-        }
-        digest.write(&chunk[..count]);
-        length += count as u64;
-        if bytes.len() <= MAX_CONTENT as usize {
-            bytes.extend_from_slice(&chunk[..count]);
-            if bytes.len() > MAX_CONTENT as usize {
-                bytes.clear();
-            }
+    if metadata.len() > MAX_CONTENT {
+        return Ok(WorkingFile {
+            content: too_large("Working tree", metadata.len()),
+            identity: WorkingIdentity::TooLarge {
+                length: metadata.len(),
+                modified: metadata.modified().ok(),
+            },
+        });
+    }
+    let file = fs::File::open(&path)?;
+    match read_bounded_content(file, metadata.len() as usize, deadline)? {
+        BoundedRead::WithinLimit {
+            bytes,
+            length,
+            digest,
+        } => Ok(WorkingFile {
+            content: classify(bytes, "Working tree"),
+            identity: WorkingIdentity::Regular { length, digest },
+        }),
+        BoundedRead::TooLarge { length } => {
+            let fresh = fs::symlink_metadata(&path).ok();
+            let reported_len = fresh.as_ref().map_or(length, |m| m.len().max(length));
+            Ok(WorkingFile {
+                content: too_large("Working tree", reported_len),
+                identity: WorkingIdentity::TooLarge {
+                    length: reported_len,
+                    modified: fresh.and_then(|m| m.modified().ok()),
+                },
+            })
         }
     }
-    let content = if length > MAX_CONTENT {
-        too_large("Working tree", length)
-    } else {
-        classify(bytes, "Working tree")
-    };
-    Ok(WorkingFile {
-        content,
-        identity: WorkingIdentity::Regular {
-            length,
-            digest: digest.finish(),
-        },
-    })
 }
 
 /// Each side of a file: missing (added or deleted), text, or not comparable.
@@ -488,6 +732,7 @@ fn read_entry(
     root: &Path,
     entry: &Entry,
     blobs: &HashMap<String, Content>,
+    deadline: Option<Instant>,
 ) -> Result<(FileChange, Option<WorkingIdentity>)> {
     let mut notices: Vec<String> = entry.mode_change.iter().cloned().collect();
     let before = match (&entry.old_blob, entry.submodule) {
@@ -512,7 +757,7 @@ fn read_entry(
     } else if entry.change == Change::Deleted {
         (Version::Absent, None)
     } else {
-        let working = read_working_file(root, &entry.path)?;
+        let working = read_working_file(root, &entry.path, deadline)?;
         (
             Version::from(working.content, &mut notices),
             Some(working.identity),
@@ -598,6 +843,7 @@ fn capture_inner(
     let untracked = untracked_files(root)?;
     check_deadline(deadline)?;
     let mut entries = parse_raw(&tracked)?;
+    check_deadline(deadline)?;
     // `git diff <commit>` reports conflicted paths as plain modifications.
     let unmerged = unmerged_paths(root)?;
     for entry in &mut entries {
@@ -635,7 +881,7 @@ fn capture_inner(
         .iter()
         .map(|entry| {
             check_deadline(deadline)?;
-            read_entry(root, entry, &blobs)
+            read_entry(root, entry, &blobs, deadline)
         })
         .collect::<Result<Vec<_>>>()?;
     let files = captured
@@ -646,20 +892,36 @@ fn capture_inner(
     check_deadline(deadline)?;
     // Catch files appearing, disappearing or HEAD moving mid-capture. Content-only
     // writes to already-changed files are checked independently of Git's stat cache.
-    if tracked_changes(root, base)? != tracked
-        || untracked_files(root)? != untracked
-        || optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])? != head
-        || captured
-            .iter()
-            .zip(entries.iter())
-            .any(|((_, identity), entry)| {
-                identity.as_ref().is_some_and(|expected| {
-                    read_working_file(root, &entry.path)
-                        .map(|working| working.identity != *expected)
-                        .unwrap_or(true)
-                })
-            })
-    {
+    let mut mutated = tracked_changes(root, base)? != tracked;
+    check_deadline(deadline)?;
+    if !mutated {
+        mutated = untracked_files(root)? != untracked;
+    }
+    check_deadline(deadline)?;
+    if !mutated {
+        mutated = optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])? != head;
+    }
+    if !mutated {
+        for ((_, identity), entry) in captured.iter().zip(entries.iter()) {
+            check_deadline(deadline)?;
+            let Some(expected) = identity.as_ref() else {
+                continue;
+            };
+            match read_working_file(root, &entry.path, deadline) {
+                Ok(working) if working.identity == *expected => {}
+                Ok(_) => {
+                    mutated = true;
+                    break;
+                }
+                Err(_) => {
+                    check_deadline(deadline)?;
+                    mutated = true;
+                    break;
+                }
+            }
+        }
+    }
+    if mutated {
         return Err("The repository changed during capture. Pause writes and submit again.".into());
     }
     check_deadline(deadline)?;
@@ -724,6 +986,116 @@ mod tests {
                 .to_string()
                 .contains("changed during capture")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sha256_matches_nist_test_vectors() {
+        let hash = |input: &[u8]| {
+            let mut hasher = Sha256::new();
+            hasher.update(input);
+            hasher.finalize_hex()
+        };
+        assert_eq!(
+            hash(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hash(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // 56 bytes: crosses the 56-byte padding boundary into a second block.
+        let two_block = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        assert_eq!(
+            hash(two_block),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // Streaming byte-by-byte produces the exact same digest.
+        let mut streaming = Sha256::new();
+        for chunk in two_block.chunks(7) {
+            streaming.update(chunk);
+        }
+        assert_eq!(
+            streaming.finalize_hex(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn snapshot_digest_is_deterministic_without_git_or_existing_repo() {
+        let snapshot = Snapshot {
+            root: "/definitely/nonexistent/Sample project".into(),
+            branch: Some("main".into()),
+            head: None,
+            base: "tutorial-base".into(),
+            files: vec![],
+        };
+        let first = snapshot.digest().unwrap();
+        let second = snapshot.digest().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+        assert!(
+            first
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+    }
+
+    #[test]
+    fn read_working_file_classifies_oversized_files_without_reading_past_cap() {
+        let root = std::env::temp_dir().join(format!(
+            "review-desk-oversized-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let big_size = MAX_CONTENT + 64 * 1024;
+        let big_path = root.join("huge.bin");
+        let file = fs::File::create(&big_path).unwrap();
+        file.set_len(big_size).unwrap();
+        drop(file);
+
+        let working = read_working_file(&root, "huge.bin", None).unwrap();
+        match working.content {
+            Content::Unavailable(notice) => {
+                assert!(notice.contains("over the 512 KiB limit"), "{notice}");
+            }
+            Content::Text(_) => panic!("oversized file should be unavailable"),
+        }
+        assert!(matches!(
+            working.identity,
+            WorkingIdentity::TooLarge { length, .. } if length == big_size
+        ));
+
+        // Even if metadata lied about size and a stream produced unbounded bytes,
+        // `read_bounded_content` stops strictly at MAX_CONTENT + 1 bytes.
+        struct CountingRepeat {
+            reads: u64,
+        }
+        impl Read for CountingRepeat {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(b'a');
+                self.reads += buf.len() as u64;
+                Ok(buf.len())
+            }
+        }
+        let mut reader = CountingRepeat { reads: 0 };
+        let bounded = read_bounded_content(&mut reader, 0, None).unwrap();
+        assert!(matches!(
+            bounded,
+            BoundedRead::TooLarge { length } if length == MAX_CONTENT + 1
+        ));
+        assert_eq!(reader.reads, MAX_CONTENT + 1);
+
+        // An expired deadline aborts bounded reading immediately.
+        let mut never_read = CountingRepeat { reads: 0 };
+        let expired = read_bounded_content(&mut never_read, 0, Some(Instant::now()));
+        assert!(expired.unwrap_err().to_string().contains("timeout"));
+        assert_eq!(never_read.reads, 0);
+
         fs::remove_dir_all(root).unwrap();
     }
 }

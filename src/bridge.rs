@@ -33,6 +33,8 @@ enum Request {
     TutorialAdvance {
         id: i64,
     },
+    #[serde(rename = "revision")]
+    Revision,
     List {
         #[serde(default)]
         all: bool,
@@ -143,6 +145,7 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
     }
     let mut store = Store::open(db)?;
     Ok(match request {
+        Request::Revision => json!({ "revision": store.revision()? }),
         Request::List { all } => serde_json::to_value(store.list(all)?)?,
         Request::Review { id } => serde_json::to_value(store.review(id)?)?,
         Request::Round { id, number } => serde_json::to_value(store.round(id, number)?)?,
@@ -180,8 +183,8 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             if number <= 1 {
                 return Err(format!("Round {number} has no earlier round.").into());
             }
-            let earlier = store.round(id, Some(number - 1))?;
-            let later = store.round(id, Some(number))?;
+            let earlier = store.round_stored(id, Some(number - 1))?;
+            let later = store.round_stored(id, Some(number))?;
             json!({
                 "earlier": earlier.info.number,
                 "base_moved": earlier.info.base != later.info.base,

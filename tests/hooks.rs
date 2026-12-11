@@ -138,13 +138,64 @@ fn a_session_is_held_until_the_review_it_submitted_is_approved() {
 
     desk.resubmit("1", "three\n", Some("session-a"));
     assert!(desk.stop("session-a").unwrap().contains("round 2"));
+
+    // Pre-approval: working-tree edits after capture refuse approval and keep
+    // holding the session until the captured snapshot matches again.
+    desk.repo.write("app.txt", "three-dirty\n");
+    let refused = desk
+        .command(&["approve", "1", "--round", "2"], None)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let refused_err = String::from_utf8_lossy(&refused.stderr);
+    assert!(refused_err.contains("changed since round"), "{refused_err}");
+    assert!(desk.stop("session-a").unwrap().contains("round 2"));
+
+    desk.repo.write("app.txt", "three\n");
     desk.run(&["approve", "1", "--round", "2"], None);
     assert_eq!(desk.stop("session-a"), None);
 
-    // Approval is tied to the captured snapshot: later working-tree changes
-    // make the stop hook hold the session again until a fresh round is read.
+    // Post-approval: approval is an immutable historical decision bound to
+    // round 2's snapshot. Committing and continuing to edit must keep the
+    // review approved, never re-block the Stop hook, and never re-enter inbox.
+    desk.repo.commit();
     desk.repo.write("app.txt", "four\n");
-    assert!(desk.stop("session-a").unwrap().contains("round 2"));
+    let feedback = desk
+        .command(&["feedback", "1", "--json"], None)
+        .output()
+        .unwrap();
+    assert_eq!(feedback.status.code(), Some(0));
+    let feedback_json: Value = serde_json::from_slice(&feedback.stdout).unwrap();
+    assert_eq!(feedback_json["status"], "approved");
+    assert_eq!(desk.stop("session-a"), None);
+
+    let active_list = String::from_utf8(desk.run(&["list"], None).stdout).unwrap();
+    assert!(active_list.contains("No open reviews"), "{active_list}");
+    let all_list = String::from_utf8(desk.run(&["list", "--all"], None).stdout).unwrap();
+    assert!(all_list.contains("approved"), "{all_list}");
+
+    let resubmit_after_approve = desk
+        .command(
+            &["submit", "--review", "1", "--summary", "More"],
+            Some("session-a"),
+        )
+        .output()
+        .unwrap();
+    assert!(!resubmit_after_approve.status.success());
+    let resubmit_err = String::from_utf8_lossy(&resubmit_after_approve.stderr);
+    assert!(resubmit_err.contains("already approved"), "{resubmit_err}");
+
+    // Even if that repository later accumulates >300 changed files, listing
+    // the inbox and checking the Stop hook must succeed without invoking Git.
+    fs::create_dir_all(desk.repo.0.join("bulk")).unwrap();
+    for i in 0..305 {
+        desk.repo.write(&format!("bulk/file-{i}.txt"), "x\n");
+    }
+    let active_list = String::from_utf8(desk.run(&["list"], None).stdout).unwrap();
+    assert!(active_list.contains("No open reviews"), "{active_list}");
+    let all_list = String::from_utf8(desk.run(&["list", "--all"], None).stdout).unwrap();
+    assert!(all_list.contains("approved"), "{all_list}");
+    assert_eq!(desk.stop("session-a"), None);
 }
 
 #[test]
