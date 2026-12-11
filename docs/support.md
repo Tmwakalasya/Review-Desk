@@ -25,6 +25,6 @@ files.
 For a machine-readable copy of a review, run `review-desk export REVIEW_ID`
 or provide `--output FILE`. Deletion is intentionally not exposed through the agent-reachable CLI. A future human-controlled review surface must authorize it; see [Privacy and local data](privacy.md) for retention and backup/WAL details.
 
-Support cannot confirm behavior not covered by the v0.6.0 source or release
+Support cannot confirm behavior not covered by the v0.7.0 source or release
 metadata. In particular, automatic update checks and crash-report submission
 by the shipped binary are **UNVERIFIED**.

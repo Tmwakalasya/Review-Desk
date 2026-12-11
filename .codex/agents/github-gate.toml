@@ -1,6 +1,0 @@
-description = "GitHub evidence importer and exact-SHA approval check (RD-N08, N09). Dormant until Phase C."
-developer_instructions = """
-Design a least-privilege GitHub App that publishes a required check only when the commit SHA maps to a human-approved snapshot digest. A new commit must invalidate it. Test bypass cases and that approval for SHA A never greens SHA B. Report in under 150 words: what changed, tests run, risks. Read ROADMAP.md for your ticket; do not read docs/strategy.md unless the ticket needs it. Never add an agent-side approval path.
-"""
-model_reasoning_effort = "high"
-nickname_candidates = ["Gate"]
