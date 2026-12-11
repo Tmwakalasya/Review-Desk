@@ -5,15 +5,17 @@
 use crate::Result;
 use crate::feedback;
 use crate::snapshot;
-use crate::store::{NewEvidence, NewReview, Store};
+use crate::store::{NewEvidence, NewReview, Review, Status, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MAX_MESSAGE: usize = 1 << 20;
+const MAX_OVERSIZED_DRAIN: usize = 8 * MAX_MESSAGE;
+const MAX_IDEMPOTENCY_ENTRIES: usize = 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -24,15 +26,68 @@ pub struct Config {
 }
 
 #[derive(Debug)]
+struct IdempotencyCache {
+    entries: HashMap<(&'static str, String), (String, Value)>,
+    order: VecDeque<(&'static str, String)>,
+    capacity: usize,
+}
+
+impl IdempotencyCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn replay(
+        &self,
+        tool: &'static str,
+        key: &str,
+        fingerprint: &str,
+    ) -> std::result::Result<Option<Value>, (i64, String)> {
+        match self.entries.get(&(tool, key.to_owned())) {
+            None => Ok(None),
+            Some((previous, output)) if previous == fingerprint => Ok(Some(output.clone())),
+            Some(_) => Err((
+                -32002,
+                "Idempotency key was reused with different arguments".into(),
+            )),
+        }
+    }
+
+    fn remember(&mut self, tool: &'static str, key: String, fingerprint: String, output: Value) {
+        if self.capacity == 0 {
+            return;
+        }
+        let cache_key = (tool, key);
+        if let Some(slot) = self.entries.get_mut(&cache_key) {
+            *slot = (fingerprint, output);
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(cache_key.clone());
+        self.entries.insert(cache_key, (fingerprint, output));
+    }
+}
+
+#[derive(Debug)]
 pub struct Server {
     config: Config,
-    idempotency: HashMap<String, (String, Value)>,
+    idempotency: IdempotencyCache,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Request {
     jsonrpc: String,
+    #[serde(default, deserialize_with = "deserialize_present_id")]
     id: Option<Value>,
     method: String,
     #[serde(default)]
@@ -40,10 +95,10 @@ struct Request {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CallParams {
     name: String,
-    arguments: Value,
+    #[serde(default)]
+    arguments: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,7 +174,7 @@ impl Server {
                 allowed_roots,
                 ..config
             },
-            idempotency: HashMap::new(),
+            idempotency: IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES),
         })
     }
 
@@ -128,38 +183,67 @@ impl Server {
     }
 
     /// Serve newline-delimited JSON-RPC messages until stdin closes.
-    pub fn serve<R: BufRead, W: Write>(&mut self, reader: R, mut writer: W) -> Result<()> {
-        for line in reader.lines() {
-            let line = line?;
-            if line.len() > MAX_MESSAGE {
-                self.write_error(&mut writer, None, -32600, "MCP message exceeds 1 MiB")?;
-                continue;
-            }
-            let request: Request = match serde_json::from_str(&line) {
-                Ok(request) => request,
+    pub fn serve<R: BufRead, W: Write>(&mut self, mut reader: R, mut writer: W) -> Result<()> {
+        loop {
+            let bytes = match read_bounded_line(&mut reader, MAX_MESSAGE, MAX_OVERSIZED_DRAIN)? {
+                BoundedLine::Eof => break,
+                BoundedLine::TooLong { drained } => {
+                    self.write_error(&mut writer, None, -32600, "MCP message exceeds 1 MiB")?;
+                    if !drained {
+                        break;
+                    }
+                    continue;
+                }
+                BoundedLine::Line(bytes) => bytes,
+            };
+            let line = match String::from_utf8(bytes) {
+                Ok(line) => line,
                 Err(error) => {
                     self.write_error(
                         &mut writer,
                         None,
+                        -32700,
+                        &format!("Parse error: invalid UTF-8 ({error})"),
+                    )?;
+                    continue;
+                }
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let raw: Value = match serde_json::from_str(&line) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.write_error(&mut writer, None, -32700, &format!("Parse error: {error}"))?;
+                    continue;
+                }
+            };
+            let fallback_id = extract_valid_id(&raw);
+            let request: Request = match serde_json::from_value(raw) {
+                Ok(request) => request,
+                Err(error) => {
+                    self.write_error(
+                        &mut writer,
+                        fallback_id,
                         -32600,
                         &format!("Invalid request: {error}"),
                     )?;
                     continue;
                 }
             };
+            if request.jsonrpc != "2.0" {
+                self.write_error(&mut writer, request.id, -32600, "jsonrpc must be \"2.0\"")?;
+                continue;
+            }
             if request.id.is_none() {
                 // Notifications, including `notifications/initialized`, do not
                 // receive a response under JSON-RPC.
                 continue;
             }
-            let id = request.id.clone();
             let response = self.handle(request);
             serde_json::to_writer(&mut writer, &response)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
-            if id.is_none() {
-                break;
-            }
         }
         Ok(())
     }
@@ -174,6 +258,7 @@ impl Server {
         let is_write = completed_write(&request.params);
         let result = match request.method.as_str() {
             "initialize" => Ok(initialize_result()),
+            "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_definitions() })),
             "tools/call" => self.call_tool(request.params, deadline),
             "notifications/initialized" => Ok(Value::Null),
@@ -211,7 +296,7 @@ impl Server {
         deadline: Instant,
     ) -> std::result::Result<Value, (i64, String)> {
         let params: CallParams = from_value(params, "tools/call params")?;
-        let arguments = params.arguments;
+        let arguments = params.arguments.unwrap_or_else(|| json!({}));
         let output = match params.name.as_str() {
             "review.submit" => self.submit(arguments, deadline),
             "review.status" => self.status(arguments, deadline),
@@ -234,9 +319,13 @@ impl Server {
     ) -> std::result::Result<Value, (i64, String)> {
         check_deadline(deadline)?;
         let args: SubmitArgs = from_value(Some(arguments.clone()), "review.submit arguments")?;
+        let title = nonempty(&args.title, "title")?;
         let key = require_key(&args.idempotency_key)?;
-        let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
-        if let Some(replay) = self.replay(&key, &fingerprint)? {
+        let fingerprint = fingerprint_args(&arguments)?;
+        if let Some(replay) = self
+            .idempotency
+            .replay("review.submit", &key, &fingerprint)?
+        {
             return Ok(replay);
         }
         let root = self.allowed_root(&args.repo_root)?;
@@ -251,15 +340,17 @@ impl Server {
         }
         let snapshot_digest = captured.digest().map_err(internal)?;
         let mut store = Store::open(&self.config.database).map_err(internal)?;
+        let session = crate::hook::session_from_env();
+        check_deadline(deadline)?;
         let id = store
             .create_review(
                 &NewReview {
-                    title: nonempty(&args.title, "title")?,
+                    title,
                     request: args.request.as_deref(),
                     look_for: &args.look_for,
                     agent: args.agent.as_deref(),
                     summary: args.summary.as_deref(),
-                    session: None,
+                    session: session.as_deref(),
                 },
                 &captured,
             )
@@ -270,7 +361,8 @@ impl Server {
             "snapshot_digest": snapshot_digest,
             "status": "needs_review"
         });
-        self.remember(key, fingerprint, output.clone())?;
+        self.idempotency
+            .remember("review.submit", key, fingerprint, output.clone());
         Ok(output)
     }
 
@@ -287,11 +379,47 @@ impl Server {
         }
         let root = self.allowed_root(&args.repo_root)?;
         let store = Store::open(&self.config.database).map_err(internal)?;
-        let review = store.review(args.review_id).map_err(internal)?;
-        ensure_review_root(&review.repo_root, &root)?;
+        let review = load_review_for_root(&store, args.review_id, &root)?;
         let round = store.round(args.review_id, args.round).map_err(internal)?;
         check_deadline(deadline)?;
-        Ok(json!({ "review": review, "round": round }))
+        let comments_visible = round.info.verdict.is_some()
+            && matches!(review.status, Status::ChangesRequested | Status::Approved);
+        let comment_count_visible = if comments_visible {
+            round.comments.len()
+        } else {
+            0
+        };
+        let viewed_count = round.files.iter().filter(|file| file.viewed).count();
+        let files: Vec<Value> = round
+            .files
+            .iter()
+            .map(|file| {
+                json!({
+                    "path": file.file.path,
+                    "previous_path": file.file.previous_path,
+                    "change": file.file.change,
+                    "viewed": file.viewed,
+                    "notice": file.file.notice,
+                })
+            })
+            .collect();
+        let attention: Vec<_> = round
+            .attention
+            .iter()
+            .filter(|signal| comments_visible || signal.code != "no_reviewer_notes")
+            .collect();
+        Ok(json!({
+            "review": review,
+            "round": {
+                "info": round.info,
+                "file_count": round.files.len(),
+                "viewed_count": viewed_count,
+                "files": files,
+                "evidence": round.evidence,
+                "attention": attention,
+                "comment_count_visible": comment_count_visible,
+            }
+        }))
     }
 
     fn feedback(
@@ -307,10 +435,12 @@ impl Server {
         }
         let root = self.allowed_root(&args.repo_root)?;
         let store = Store::open(&self.config.database).map_err(internal)?;
-        let review = store.review(args.review_id).map_err(internal)?;
-        ensure_review_root(&review.repo_root, &root)?;
-        let round = store.round(args.review_id, args.round).map_err(internal)?;
+        let review = load_review_for_root(&store, args.review_id, &root)?;
+        let mut round = store.round(args.review_id, args.round).map_err(internal)?;
         check_deadline(deadline)?;
+        if round.info.verdict.is_none() {
+            round.comments.clear();
+        }
         Ok(feedback::json(&review, &round))
     }
 
@@ -323,15 +453,18 @@ impl Server {
         let args: ResubmitArgs = from_value(Some(arguments.clone()), "review.resubmit arguments")?;
         positive_id(args.review_id, "review_id")?;
         positive_round(args.expected_round, "expected_round")?;
+        let summary = nonempty(&args.summary, "summary")?;
         let key = require_key(&args.idempotency_key)?;
-        let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
-        if let Some(replay) = self.replay(&key, &fingerprint)? {
+        let fingerprint = fingerprint_args(&arguments)?;
+        if let Some(replay) = self
+            .idempotency
+            .replay("review.resubmit", &key, &fingerprint)?
+        {
             return Ok(replay);
         }
         let root = self.allowed_root(&args.repo_root)?;
         let mut store = Store::open(&self.config.database).map_err(internal)?;
-        let review = store.review(args.review_id).map_err(internal)?;
-        ensure_review_root(&review.repo_root, &root)?;
+        let review = load_review_for_root(&store, args.review_id, &root)?;
         let base = args
             .base
             .as_deref()
@@ -356,12 +489,14 @@ impl Server {
             ));
         }
         let snapshot_digest = captured.digest().map_err(internal)?;
+        let session = crate::hook::session_from_env();
+        check_deadline(deadline)?;
         let round = store
             .add_round_if_latest(
                 args.review_id,
                 Some(args.expected_round),
-                Some(nonempty(&args.summary, "summary")?),
-                None,
+                Some(summary),
+                session.as_deref(),
                 &captured,
             )
             .map_err(internal)?;
@@ -371,7 +506,8 @@ impl Server {
             "snapshot_digest": snapshot_digest,
             "status": "needs_review"
         });
-        self.remember(key, fingerprint, output.clone())?;
+        self.idempotency
+            .remember("review.resubmit", key, fingerprint, output.clone());
         Ok(output)
     }
 
@@ -391,14 +527,17 @@ impl Server {
             ));
         }
         let key = require_key(&args.idempotency_key)?;
-        let fingerprint = serde_json::to_string(&arguments).map_err(internal)?;
-        if let Some(replay) = self.replay(&key, &fingerprint)? {
+        let fingerprint = fingerprint_args(&arguments)?;
+        if let Some(replay) = self
+            .idempotency
+            .replay("review.evidence", &key, &fingerprint)?
+        {
             return Ok(replay);
         }
         let root = self.allowed_root(&args.repo_root)?;
         let mut store = Store::open(&self.config.database).map_err(internal)?;
-        let review = store.review(args.review_id).map_err(internal)?;
-        ensure_review_root(&review.repo_root, &root)?;
+        let _review = load_review_for_root(&store, args.review_id, &root)?;
+        check_deadline(deadline)?;
         let id = store
             .add_agent_evidence(
                 args.review_id,
@@ -414,7 +553,6 @@ impl Server {
                 },
             )
             .map_err(internal)?;
-        check_deadline(deadline)?;
         let output = json!({
             "evidence_id": id,
             "review_id": args.review_id,
@@ -422,7 +560,8 @@ impl Server {
             "verified": false,
             "provenance": "agent_reported"
         });
-        self.remember(key, fingerprint, output.clone())?;
+        self.idempotency
+            .remember("review.evidence", key, fingerprint, output.clone());
         Ok(output)
     }
 
@@ -441,31 +580,6 @@ impl Server {
                 format!("Repository root {root:?} is not allowed by this MCP server"),
             ))
         }
-    }
-
-    fn replay(
-        &self,
-        key: &str,
-        fingerprint: &str,
-    ) -> std::result::Result<Option<Value>, (i64, String)> {
-        match self.idempotency.get(key) {
-            None => Ok(None),
-            Some((previous, output)) if previous == fingerprint => Ok(Some(output.clone())),
-            Some(_) => Err((
-                -32002,
-                "Idempotency key was reused with different arguments".into(),
-            )),
-        }
-    }
-
-    fn remember(
-        &mut self,
-        key: String,
-        fingerprint: String,
-        output: Value,
-    ) -> std::result::Result<(), (i64, String)> {
-        self.idempotency.insert(key, (fingerprint, output));
-        Ok(())
     }
 
     fn write_error<W: Write>(
@@ -512,7 +626,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "review.status",
-            "Read a review and selected round; never changes state.",
+            "Read redacted review and round status metadata (use review.feedback for decided comments); never changes state.",
             json!({
                 "type": "object", "additionalProperties": false,
                 "required": ["review_id", "repo_root"],
@@ -609,17 +723,149 @@ fn nonempty<'a>(value: &'a str, label: &str) -> std::result::Result<&'a str, (i6
     }
 }
 
-fn ensure_review_root(
-    review_root: &str,
-    requested: &Path,
-) -> std::result::Result<(), (i64, String)> {
-    if Path::new(review_root) == requested {
-        Ok(())
-    } else {
-        Err((
-            -32001,
-            "Review belongs to a different allowed repository root".into(),
-        ))
+fn load_review_for_root(
+    store: &Store,
+    review_id: i64,
+    root: &Path,
+) -> std::result::Result<Review, (i64, String)> {
+    match store.review(review_id) {
+        Ok(review) if Path::new(&review.repo_root) == root => Ok(review),
+        Ok(_) => Err(review_not_found(review_id)),
+        Err(error) if error.to_string() == format!("Review #{review_id} does not exist.") => {
+            Err(review_not_found(review_id))
+        }
+        Err(error) => Err(internal(error)),
+    }
+}
+
+fn review_not_found(review_id: i64) -> (i64, String) {
+    (
+        -32000,
+        format!("Review #{review_id} was not found in the allowed repository."),
+    )
+}
+
+fn deserialize_present_id<'de, D>(deserializer: D) -> std::result::Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null | Value::Number(_) | Value::String(_) => Ok(Some(value)),
+        _ => Err(serde::de::Error::custom(
+            "JSON-RPC id must be a string, number, or null",
+        )),
+    }
+}
+
+fn extract_valid_id(value: &Value) -> Option<Value> {
+    value.as_object()?.get("id").and_then(|id| match id {
+        Value::Null | Value::Number(_) | Value::String(_) => Some(id.clone()),
+        _ => None,
+    })
+}
+
+fn fingerprint_args(arguments: &Value) -> std::result::Result<String, (i64, String)> {
+    serde_json::to_string(&canonical_json(arguments)).map_err(internal)
+}
+
+fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut sorted = serde_json::Map::with_capacity(map.len());
+            for key in keys {
+                sorted.insert(key.clone(), canonical_json(&map[key]));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_json).collect()),
+        other => other.clone(),
+    }
+}
+
+enum BoundedLine {
+    Eof,
+    Line(Vec<u8>),
+    TooLong { drained: bool },
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    max_drain: usize,
+) -> std::io::Result<BoundedLine> {
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    let mut remaining_drain = max_drain;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            if oversized {
+                return Ok(BoundedLine::TooLong { drained: true });
+            }
+            if buf.is_empty() {
+                return Ok(BoundedLine::Eof);
+            }
+            if buf.len() > max_bytes {
+                return Ok(BoundedLine::TooLong { drained: true });
+            }
+            return Ok(BoundedLine::Line(buf));
+        }
+        if oversized {
+            let take = available.len().min(remaining_drain);
+            if let Some(pos) = available[..take].iter().position(|&byte| byte == b'\n') {
+                reader.consume(pos + 1);
+                return Ok(BoundedLine::TooLong { drained: true });
+            }
+            reader.consume(take);
+            remaining_drain -= take;
+            if remaining_drain == 0 {
+                return Ok(BoundedLine::TooLong { drained: false });
+            }
+            continue;
+        }
+        let max_scan = (max_bytes + 2 - buf.len()).min(available.len());
+        let window = &available[..max_scan];
+        if let Some(newline_pos) = window.iter().position(|&byte| byte == b'\n') {
+            let chunk = &window[..newline_pos];
+            let (slice, strip_prev_cr) = if let Some(stripped) = chunk.strip_suffix(b"\r") {
+                (stripped, false)
+            } else if chunk.is_empty() && buf.last() == Some(&b'\r') {
+                (chunk, true)
+            } else {
+                (chunk, false)
+            };
+            let final_len = buf.len() - usize::from(strip_prev_cr) + slice.len();
+            if final_len > max_bytes {
+                reader.consume(newline_pos + 1);
+                return Ok(BoundedLine::TooLong { drained: true });
+            }
+            if strip_prev_cr {
+                buf.pop();
+            }
+            buf.extend_from_slice(slice);
+            reader.consume(newline_pos + 1);
+            return Ok(BoundedLine::Line(buf));
+        }
+        let max_buffered = max_bytes + 1;
+        if buf.len() + window.len() > max_buffered {
+            oversized = true;
+            buf.clear();
+            buf.shrink_to_fit();
+            reader.consume(max_scan);
+            if remaining_drain == 0 {
+                return Ok(BoundedLine::TooLong { drained: false });
+            }
+        } else {
+            buf.extend_from_slice(window);
+            reader.consume(max_scan);
+        }
     }
 }
 
@@ -643,4 +889,159 @@ fn completed_write(params: &Option<Value>) -> bool {
             .and_then(Value::as_str),
         Some("review.submit" | "review.resubmit" | "review.evidence")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BoundedLine, IdempotencyCache, MAX_IDEMPOTENCY_ENTRIES, canonical_json, read_bounded_line,
+    };
+    use serde_json::json;
+    use std::io::{BufReader, Cursor, Read};
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        chunk: usize,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.data.len().min(self.chunk).min(buf.len());
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn idempotency_cache_scopes_by_tool_and_evicts_oldest_fifo() {
+        let mut cache = IdempotencyCache::new(3);
+        cache.remember("review.submit", "k".into(), "fp-s".into(), json!({"v": 1}));
+        cache.remember(
+            "review.resubmit",
+            "k".into(),
+            "fp-r".into(),
+            json!({"v": 2}),
+        );
+        cache.remember(
+            "review.evidence",
+            "k".into(),
+            "fp-e".into(),
+            json!({"v": 3}),
+        );
+        assert_eq!(
+            cache.replay("review.submit", "k", "fp-s").unwrap(),
+            Some(json!({"v": 1}))
+        );
+        assert_eq!(
+            cache.replay("review.resubmit", "k", "fp-r").unwrap(),
+            Some(json!({"v": 2}))
+        );
+        assert_eq!(
+            cache.replay("review.evidence", "k", "fp-e").unwrap(),
+            Some(json!({"v": 3}))
+        );
+        assert!(cache.replay("review.submit", "k", "different").is_err());
+
+        // Inserting a 4th entry evicts the oldest ("review.submit", "k").
+        cache.remember(
+            "review.submit",
+            "k2".into(),
+            "fp-s2".into(),
+            json!({"v": 4}),
+        );
+        assert_eq!(cache.replay("review.submit", "k", "fp-s").unwrap(), None);
+        assert_eq!(
+            cache.replay("review.resubmit", "k", "fp-r").unwrap(),
+            Some(json!({"v": 2}))
+        );
+        assert_eq!(
+            cache.replay("review.submit", "k2", "fp-s2").unwrap(),
+            Some(json!({"v": 4}))
+        );
+    }
+
+    #[test]
+    fn idempotency_cache_caps_at_max_entries() {
+        let mut cache = IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES);
+        for index in 0..(MAX_IDEMPOTENCY_ENTRIES + 50) {
+            cache.remember(
+                "review.evidence",
+                format!("key-{index}"),
+                format!("fp-{index}"),
+                json!({"index": index}),
+            );
+        }
+        assert_eq!(cache.entries.len(), MAX_IDEMPOTENCY_ENTRIES);
+        assert_eq!(cache.order.len(), MAX_IDEMPOTENCY_ENTRIES);
+        assert_eq!(
+            cache.replay("review.evidence", "key-0", "fp-0").unwrap(),
+            None
+        );
+        assert_eq!(
+            cache.replay("review.evidence", "key-49", "fp-49").unwrap(),
+            None
+        );
+        assert_eq!(
+            cache.replay("review.evidence", "key-50", "fp-50").unwrap(),
+            Some(json!({"index": 50}))
+        );
+    }
+
+    #[test]
+    fn read_bounded_line_handles_exact_limit_crlf_and_oversized_across_chunks() {
+        for chunk in [1, 2, 3, 64] {
+            let input = b"1234\r\n12345\n123456789\nok\n";
+            let mut reader = BufReader::with_capacity(chunk, ChunkedReader { data: input, chunk });
+            assert!(matches!(
+                read_bounded_line(&mut reader, 4, 64).unwrap(),
+                BoundedLine::Line(bytes) if bytes == b"1234"
+            ));
+            assert!(matches!(
+                read_bounded_line(&mut reader, 4, 64).unwrap(),
+                BoundedLine::TooLong { drained: true }
+            ));
+            assert!(matches!(
+                read_bounded_line(&mut reader, 4, 64).unwrap(),
+                BoundedLine::TooLong { drained: true }
+            ));
+            assert!(matches!(
+                read_bounded_line(&mut reader, 4, 64).unwrap(),
+                BoundedLine::Line(bytes) if bytes == b"ok"
+            ));
+            assert!(matches!(
+                read_bounded_line(&mut reader, 4, 64).unwrap(),
+                BoundedLine::Eof
+            ));
+        }
+
+        // Infinite stream without a newline stops cleanly after bounded drain.
+        let mut infinite = BufReader::new(std::io::repeat(b'a'));
+        assert!(matches!(
+            read_bounded_line(&mut infinite, 16, 64).unwrap(),
+            BoundedLine::TooLong { drained: false }
+        ));
+
+        // Exact limit at EOF without newline vs limit+1 at EOF.
+        let mut exact = Cursor::new(b"1234".as_slice());
+        assert!(matches!(
+            read_bounded_line(&mut exact, 4, 64).unwrap(),
+            BoundedLine::Line(bytes) if bytes == b"1234"
+        ));
+        let mut over = Cursor::new(b"12345".as_slice());
+        assert!(matches!(
+            read_bounded_line(&mut over, 4, 64).unwrap(),
+            BoundedLine::TooLong { drained: true }
+        ));
+    }
+
+    #[test]
+    fn canonical_json_normalizes_object_key_order() {
+        let a = canonical_json(&json!({"b": 1, "a": {"y": 2, "x": 3}}));
+        let b = canonical_json(&json!({"a": {"x": 3, "y": 2}, "b": 1}));
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+    }
 }
