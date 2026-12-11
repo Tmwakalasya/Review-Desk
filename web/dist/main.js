@@ -1,6 +1,11 @@
-import { camelize, isCommentableDiffRow, parsePatch, toSideBySide } from "./transform.js";
-const invoke = async (command, args) => { const api = window.__TAURI__?.core; if (!api)
-    throw new Error("Review Desk is not running inside Tauri."); return camelize(await api.invoke(command, args)); };
+import { camelize, isCommentableDiffRow, matchesSideComment, matchesUnifiedComment, parsePatch, sideCellTarget, sideCellTooltip, toSideBySide, unifiedRowTarget, unifiedRowTooltip } from "./transform.js";
+const invokeRaw = async (command, args) => {
+    const api = window.__TAURI__?.core;
+    if (!api)
+        throw new Error("Review Desk is not running inside Tauri.");
+    return api.invoke(command, args);
+};
+const invoke = async (command, args) => camelize(await invokeRaw(command, args));
 const byId = (id) => document.getElementById(id);
 const text = (value) => document.createTextNode(value);
 const el = (tag, className) => { const node = document.createElement(tag); if (className)
@@ -9,9 +14,40 @@ const withText = (tag, className, value) => { const node = el(tag, className); n
 const clear = (node) => node.replaceChildren();
 const statusLabel = (status) => ({ needs_review: "Needs review", changes_requested: "Waiting on agent", approved: "Approved", closed: "Closed" }[status]);
 const savedMode = localStorage.getItem("review-desk-diff-mode");
-const state = { reviews: [], earlierComments: [], onlySince: false, diffMode: savedMode === "side-by-side" ? "side-by-side" : "unified", loading: false, draft: { body: "" }, page: "desk", setupAgent: "codex" };
+const state = {
+    reviews: [],
+    earlierComments: [],
+    onlySince: false,
+    diffMode: savedMode === "side-by-side" ? "side-by-side" : "unified",
+    loading: false,
+    draft: { body: "" },
+    page: "desk",
+    setupPath: "",
+    setupAgent: "codex",
+};
 let readGeneration = 0;
 let writing = false;
+let lastListFingerprint = "";
+let lastRoundFingerprint = "";
+let lastRenderedView = "none";
+let lastRenderedDiffKey;
+let lastRenderedDetailKey;
+function resetRenderCache() {
+    lastListFingerprint = "";
+    lastRoundFingerprint = "";
+    lastRenderedView = "none";
+    lastRenderedDiffKey = undefined;
+    lastRenderedDetailKey = undefined;
+}
+function reviewArgs(args) {
+    return state.page === "tutorial" ? { ...args, tutorial: true } : args;
+}
+function roundDataFingerprint(review, round, interdiff, earlierComments) {
+    return JSON.stringify({ review, round, interdiff, earlierComments });
+}
+function listDataFingerprint() {
+    return JSON.stringify({ reviews: state.reviews, selectedId: state.selectedId, page: state.page });
+}
 /**
  * WebView2 can deliver a pointer activation without synthesizing the legacy
  * click event when a scrollable button is rebuilt during interaction. Handle
@@ -58,6 +94,9 @@ function canDecide() { return canComment() && state.review?.status === "needs_re
 function showError(error) { const node = byId("error"); node.textContent = error instanceof Error ? error.message : String(error); node.hidden = false; }
 function clearError() { byId("error").hidden = true; }
 function renderWelcome() {
+    lastRenderedView = "welcome";
+    lastRenderedDetailKey = undefined;
+    lastRenderedDiffKey = undefined;
     const root = byId("review-pane");
     clear(root);
     byId("diff-pane").replaceChildren(withText("div", "empty", "Start with a sample review or connect a project"));
@@ -65,48 +104,207 @@ function renderWelcome() {
     card.append(withText("div", "eyebrow", "Welcome to Review Desk"), withText("h1", "", "Your first review, step by step."), withText("p", "muted", "Read an agent's changes, leave feedback, and review its next attempt."));
     const actions = el("div", "welcome-actions");
     const tutorial = withText("button", "primary-button", "Try a sample review");
+    tutorial.type = "button";
     tutorial.onclick = () => { void startTutorial(); };
     const setup = withText("button", "secondary-button", "Set up my project");
+    setup.type = "button";
     setup.onclick = () => { state.page = "setup"; renderSetup(); };
     actions.append(tutorial, setup);
     card.append(actions, withText("p", "muted", "The tutorial runs locally. No agent or account needed."));
     root.append(card);
 }
-async function startTutorial() { try {
-    const result = await invoke("tutorial_start");
-    state.page = "tutorial";
-    await loadReview(result.id, false);
-}
-catch (error) {
-    showError(error);
-} }
-function renderSetup() { const root = byId("review-pane"); clear(root); const card = el("div", "welcome-card"); card.append(withText("div", "eyebrow", "Project setup"), withText("h1", "", "Connect your coding agent."), withText("p", "muted", "Preview the instruction files Review Desk would add to a project.")); const path = document.createElement("input"); path.className = "setup-path"; path.placeholder = "Absolute project path"; path.setAttribute("aria-label", "Project path"); const agent = document.createElement("select"); for (const value of ["codex", "claude", "both"]) {
-    const option = withText("option", "", value === "codex" ? "Codex" : value === "claude" ? "Claude Code" : "Both");
-    option.value = value;
-    option.selected = value === state.setupAgent;
-    agent.append(option);
-} agent.onchange = () => { state.setupAgent = agent.value; }; const preview = withText("button", "primary-button", "Preview setup changes"); preview.onclick = async () => { if (!path.value.trim())
-    return; try {
-    state.setupPlan = await invoke("setup_preview", { path: path.value.trim(), agent: state.setupAgent, command: "review-desk" });
-    renderSetup();
-}
-catch (error) {
-    showError(error);
-} }; card.append(withText("label", "muted", "Project folder"), path, agent, preview); if (state.setupPlan) {
-    card.append(withText("h2", "", "Changes"));
-    for (const step of state.setupPlan.steps)
-        card.append(withText("div", "setup-step", `${step.path}: ${step.detail}`));
-    const apply = withText("button", "primary-button", "Apply setup changes");
-    apply.onclick = async () => { try {
-        await invoke("setup_apply", { plan: state.setupPlan });
-        state.page = "desk";
-        await refresh();
+async function startTutorial() {
+    if (writing)
+        return;
+    writing = true;
+    ++readGeneration;
+    let startedId;
+    try {
+        const result = await invoke("tutorial_start");
+        startedId = result.id;
+        state.page = "tutorial";
+        state.selectedId = undefined;
+        state.selectedRound = undefined;
+        state.selectedFile = undefined;
+        state.review = undefined;
+        state.round = undefined;
+        state.interdiff = undefined;
+        state.earlierComments = [];
+        state.onlySince = false;
+        state.draft = { body: "" };
+        resetRenderCache();
+        clearError();
     }
     catch (error) {
         showError(error);
-    } };
-    card.append(apply);
-} const back = withText("button", "secondary-button", "Back to inbox"); back.onclick = () => { state.page = "desk"; renderDetails(); renderDiff(); }; card.append(back); root.append(card); byId("diff-pane").replaceChildren(withText("div", "empty", "Setup preview")); }
+    }
+    finally {
+        writing = false;
+    }
+    if (startedId !== undefined)
+        await loadReview(startedId, false);
+}
+async function advanceTutorial() {
+    const review = state.review;
+    if (writing || state.page !== "tutorial" || !review)
+        return;
+    if (protectDraft())
+        return;
+    writing = true;
+    ++readGeneration;
+    renderDetails();
+    let advanced = false;
+    try {
+        await invoke("tutorial_advance", { id: review.id });
+        clearError();
+        advanced = true;
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        writing = false;
+    }
+    if (advanced)
+        await loadReview(review.id, false);
+    else
+        renderDetails();
+}
+async function exitTutorial(shouldRefresh = true) {
+    if (writing || state.page !== "tutorial")
+        return false;
+    if (protectDraft())
+        return false;
+    writing = true;
+    ++readGeneration;
+    try {
+        await invoke("tutorial_end");
+        state.page = "desk";
+        state.selectedId = undefined;
+        state.selectedRound = undefined;
+        state.selectedFile = undefined;
+        state.review = undefined;
+        state.round = undefined;
+        state.interdiff = undefined;
+        state.earlierComments = [];
+        state.onlySince = false;
+        state.draft = { body: "" };
+        resetRenderCache();
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+        return false;
+    }
+    finally {
+        writing = false;
+    }
+    if (shouldRefresh)
+        await refresh();
+    return true;
+}
+async function previewSetup() {
+    const trimmed = state.setupPath.trim();
+    if (writing || !trimmed)
+        return;
+    writing = true;
+    try {
+        const raw = await invokeRaw("setup_preview", { path: trimmed, agent: state.setupAgent, command: "review-desk" });
+        state.rawSetupPlan = raw;
+        state.setupPlan = camelize(raw);
+        clearError();
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        writing = false;
+    }
+    if (state.page === "setup")
+        renderSetup();
+}
+async function applySetup() {
+    if (writing || !state.rawSetupPlan)
+        return;
+    writing = true;
+    let applied = false;
+    try {
+        await invokeRaw("setup_apply", { plan: state.rawSetupPlan });
+        state.setupPlan = undefined;
+        state.rawSetupPlan = undefined;
+        state.page = "desk";
+        resetRenderCache();
+        clearError();
+        applied = true;
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        writing = false;
+    }
+    if (applied)
+        await refresh();
+}
+function renderSetup() {
+    lastRenderedView = "setup";
+    lastRenderedDetailKey = undefined;
+    lastRenderedDiffKey = undefined;
+    const root = byId("review-pane");
+    clear(root);
+    const card = el("div", "welcome-card");
+    card.append(withText("div", "eyebrow", "Project setup"), withText("h1", "", "Connect your coding agent."), withText("p", "muted", "Preview the instruction files Review Desk would add to a project."));
+    const path = document.createElement("input");
+    path.className = "setup-path";
+    path.placeholder = "Absolute project path";
+    path.value = state.setupPath;
+    path.setAttribute("aria-label", "Project path");
+    path.oninput = () => { state.setupPath = path.value; };
+    const agent = document.createElement("select");
+    agent.setAttribute("aria-label", "Coding agent");
+    for (const value of ["codex", "claude", "both"]) {
+        const option = withText("option", "", value === "codex" ? "Codex" : value === "claude" ? "Claude Code" : "Both");
+        option.value = value;
+        option.selected = value === state.setupAgent;
+        agent.append(option);
+    }
+    agent.onchange = () => {
+        state.setupAgent = agent.value;
+        state.setupPlan = undefined;
+        state.rawSetupPlan = undefined;
+        renderSetup();
+    };
+    const preview = withText("button", "primary-button", "Preview setup changes");
+    preview.type = "button";
+    preview.disabled = writing;
+    preview.onclick = () => { state.setupPath = path.value; void previewSetup(); };
+    card.append(withText("label", "muted", "Project folder"), path, agent, preview);
+    if (state.setupPlan) {
+        card.append(withText("h2", "", "Changes"));
+        for (const step of state.setupPlan.steps)
+            card.append(withText("div", "setup-step", `${step.path}: ${step.detail}`));
+        const apply = withText("button", "primary-button", "Apply setup changes");
+        apply.type = "button";
+        apply.disabled = writing || !state.rawSetupPlan;
+        apply.onclick = () => { void applySetup(); };
+        card.append(apply);
+    }
+    const back = withText("button", "secondary-button", "Back to inbox");
+    back.type = "button";
+    back.onclick = () => {
+        state.page = "desk";
+        lastRenderedView = "none";
+        if (!state.reviews.length)
+            renderWelcome();
+        else {
+            renderDetails();
+            renderDiff();
+        }
+    };
+    card.append(back);
+    root.append(card);
+    byId("diff-pane").replaceChildren(withText("div", "empty", "Setup preview"));
+}
 function saveDraft() { const input = document.querySelector("#comment-body"); if (input)
     state.draft.body = input.value; }
 function targetLabel() { const target = state.draft; return target.path ? `${target.path}${target.line ? `:${target.line} (${target.side === "old" ? "base" : "current"})` : ""}` : "general review comment"; }
@@ -145,12 +343,15 @@ function appendHighlightedCode(parent, value, path) {
 async function refresh() {
     if (state.loading || writing)
         return;
+    if (state.page === "setup" || state.page === "tutorial")
+        return;
     saveDraft();
     state.loading = true;
     clearError();
     try {
         const reviews = await invoke("list_reviews", { all: true });
         state.reviews = reviews;
+        let selectionCleared = false;
         if (state.selectedId && !reviews.some(review => review.id === state.selectedId)) {
             if (protectDraft())
                 return;
@@ -158,19 +359,28 @@ async function refresh() {
             state.review = undefined;
             state.round = undefined;
             state.interdiff = undefined;
+            state.earlierComments = [];
             state.selectedRound = undefined;
+            state.selectedFile = undefined;
             state.draft = { body: "" };
-            renderDiff();
+            resetRenderCache();
+            selectionCleared = true;
         }
-        renderList();
-        if (state.page === "setup")
-            renderSetup();
-        else if (state.selectedId)
+        if (listDataFingerprint() !== lastListFingerprint)
+            renderList();
+        if (state.selectedId) {
             await loadReview(state.selectedId, true);
-        else if (!reviews.length)
-            renderWelcome();
-        else
+        }
+        else if (!reviews.length) {
+            if (lastRenderedView !== "welcome")
+                renderWelcome();
+        }
+        else if (selectionCleared || lastRenderedView !== "empty-desk") {
+            const wasWelcome = lastRenderedView === "welcome";
             renderDetails();
+            if (selectionCleared || wasWelcome)
+                renderDiff();
+        }
     }
     catch (error) {
         showError(error);
@@ -179,12 +389,24 @@ async function refresh() {
         state.loading = false;
     }
 }
+async function selectReviewFromSidebar(id) {
+    if (state.page === "tutorial") {
+        const exited = await exitTutorial(false);
+        if (!exited)
+            return;
+    }
+    else if (state.page === "setup") {
+        state.page = "desk";
+        lastRenderedView = "none";
+    }
+    await loadReview(id, false);
+}
 async function loadReview(id, keepPosition) {
     if (id !== state.selectedId && protectDraft())
         return;
     const generation = ++readGeneration;
     try {
-        const review = await invoke("load_review", { id });
+        const review = await invoke("load_review", reviewArgs({ id }));
         if (generation !== readGeneration)
             return;
         const previous = id === state.selectedId ? state.selectedRound : undefined;
@@ -206,10 +428,10 @@ async function loadRound(id, number, keepPosition, review) {
     const generation = ++readGeneration;
     try {
         const [freshReview, round, interdiff, earlier] = await Promise.all([
-            review ?? invoke("load_review", { id }),
-            invoke("load_round", { id, number }),
-            number > 1 ? invoke("load_interdiff", { id, number }) : undefined,
-            number > 1 ? invoke("load_round", { id, number: number - 1 }) : undefined,
+            review ?? invoke("load_review", reviewArgs({ id })),
+            invoke("load_round", reviewArgs({ id, number })),
+            number > 1 ? invoke("load_interdiff", reviewArgs({ id, number })) : undefined,
+            number > 1 ? invoke("load_round", reviewArgs({ id, number: number - 1 })) : undefined,
         ]);
         if (generation !== readGeneration)
             return;
@@ -218,6 +440,18 @@ async function loadRound(id, number, keepPosition, review) {
             renderDetails();
             return;
         }
+        const earlierComments = earlier?.comments ?? [];
+        const nextOnlySince = interdiff ? state.onlySince : false;
+        const nextFiles = nextOnlySince && interdiff ? interdiff.files : round.files;
+        const paths = nextFiles.map(file => file.path);
+        const nextSelectedFile = keepPosition && state.selectedFile && paths.includes(state.selectedFile) ? state.selectedFile : paths[0];
+        const nextFingerprint = roundDataFingerprint(freshReview, round, interdiff, earlierComments);
+        const unchanged = keepPosition
+            && !changesContext()
+            && nextOnlySince === state.onlySince
+            && nextSelectedFile === state.selectedFile
+            && lastRenderedView === "detail"
+            && nextFingerprint === lastRoundFingerprint;
         if (changesContext())
             state.draft = { body: "" };
         state.review = freshReview;
@@ -225,13 +459,14 @@ async function loadRound(id, number, keepPosition, review) {
         state.round = round;
         state.selectedRound = number;
         state.interdiff = interdiff;
-        state.earlierComments = earlier?.comments ?? [];
-        if (!interdiff)
-            state.onlySince = false;
-        const paths = visibleFiles().map(file => file.path);
-        if (!keepPosition || !state.selectedFile || !paths.includes(state.selectedFile))
-            state.selectedFile = paths[0];
-        renderList();
+        state.earlierComments = earlierComments;
+        state.onlySince = nextOnlySince;
+        state.selectedFile = nextSelectedFile;
+        if (unchanged)
+            return;
+        lastRoundFingerprint = nextFingerprint;
+        if (listDataFingerprint() !== lastListFingerprint)
+            renderList();
         renderDetails();
         renderDiff();
     }
@@ -242,35 +477,91 @@ async function loadRound(id, number, keepPosition, review) {
 }
 function visibleFiles() { return state.onlySince && state.interdiff ? state.interdiff.files : state.round?.files ?? []; }
 function activeFile() { return state.round?.files.find(file => file.path === state.selectedFile); }
-function renderList() { const root = byId("review-list"); clear(root); const groups = ["needs_review", "changes_requested", "approved", "closed"]; for (const status of groups) {
-    const reviews = state.reviews.filter(review => review.status === status);
-    if (!reviews.length)
-        continue;
-    root.append(withText("div", "group-title", `${statusLabel(status)} · ${reviews.length}`));
-    for (const review of reviews) {
-        const button = withText("button", `review-button${review.id === state.selectedId ? " selected" : ""}`, "");
-        button.type = "button";
-        button.replaceChildren(withText("div", "review-title", review.title), withText("div", "review-meta", `${review.repoRoot.split(/[\\/]/).at(-1) ?? review.repoRoot} · ${review.rounds} round${review.rounds === 1 ? "" : "s"}`));
-        activate(button, () => { void loadReview(review.id, false); });
-        root.append(button);
+function renderList() {
+    lastListFingerprint = listDataFingerprint();
+    const root = byId("review-list");
+    clear(root);
+    const groups = ["needs_review", "changes_requested", "approved", "closed"];
+    for (const status of groups) {
+        const reviews = state.reviews.filter(review => review.status === status);
+        if (!reviews.length)
+            continue;
+        root.append(withText("div", "group-title", `${statusLabel(status)} · ${reviews.length}`));
+        for (const review of reviews) {
+            const button = withText("button", `review-button${review.id === state.selectedId && state.page !== "tutorial" ? " selected" : ""}`, "");
+            button.type = "button";
+            button.replaceChildren(withText("div", "review-title", review.title), withText("div", "review-meta", `${review.repoRoot.split(/[\\/]/).at(-1) ?? review.repoRoot} · ${review.rounds} round${review.rounds === 1 ? "" : "s"}`));
+            activate(button, () => { void selectReviewFromSidebar(review.id); });
+            root.append(button);
+        }
     }
-} if (!root.childElementCount)
-    root.append(withText("div", "empty", "No reviews yet")); byId("subtitle").textContent = `${state.reviews.filter(review => review.status === "needs_review").length} waiting for you`; }
+    if (!root.childElementCount)
+        root.append(withText("div", "empty", "No reviews yet"));
+    byId("subtitle").textContent = `${state.reviews.filter(review => review.status === "needs_review").length} waiting for you`;
+}
 function renderDetails() {
     const focused = document.activeElement instanceof HTMLTextAreaElement && document.activeElement.id === "comment-body" ? document.activeElement : undefined;
     const selection = focused ? [focused.selectionStart, focused.selectionEnd] : undefined;
     const root = byId("review-pane");
-    clear(root);
     const review = state.review;
     const round = state.round;
+    const detailKey = review && round ? `${state.page}:${review.id}:${round.info.number}` : undefined;
+    const sameDetail = detailKey !== undefined && detailKey === lastRenderedDetailKey;
+    const savedScrollTop = sameDetail && typeof root.scrollTop === "number" ? root.scrollTop : 0;
+    clear(root);
     if (!review || !round) {
+        lastRenderedView = "empty-desk";
+        lastRenderedDetailKey = undefined;
         root.append(withText("div", "empty", state.loading ? "Loading…" : "Select a review"));
         return;
     }
+    lastRenderedView = "detail";
+    lastRenderedDetailKey = detailKey;
+    if (state.page === "tutorial") {
+        const banner = el("div", "notice");
+        const message = review.status === "approved"
+            ? "Sample review complete. Exit tutorial when you're ready to return to your inbox."
+            : review.rounds.length > 1
+                ? "The simulated agent submitted round 2. Compare changes since round 1, then approve when ready."
+                : review.status === "changes_requested"
+                    ? "You requested changes on round 1. Show the simulated agent's revision to continue."
+                    : round.comments.length > 0
+                        ? "Sample review: click Request changes to send your feedback to the simulated agent."
+                        : "Sample review: inspect src/pagination.js, click line 2 to add a comment, then request changes.";
+        banner.append(withText("div", "eyebrow", "Tutorial"), withText("p", "", message));
+        const bannerActions = el("div", "review-actions");
+        if (review.rounds.length === 1 && review.status === "changes_requested") {
+            const advance = withText("button", "primary-button", "Show agent's revision");
+            advance.type = "button";
+            advance.disabled = writing;
+            advance.onclick = () => { void advanceTutorial(); };
+            bannerActions.append(advance);
+        }
+        const exit = withText("button", "secondary-button", "Exit tutorial");
+        exit.type = "button";
+        exit.disabled = writing;
+        exit.onclick = () => { void exitTutorial(); };
+        bannerActions.append(exit);
+        banner.append(bannerActions);
+        root.append(banner);
+    }
     const header = el("header", "review-header");
     header.append(withText("h1", "", review.title), withText("span", `pill ${review.status}`, statusLabel(review.status)), withText("p", "muted", `${review.repoRoot} · ${round.info.branch ?? "detached HEAD"} · round ${round.info.number}`));
-    if (review.rounds.at(-1)?.number !== round.info.number)
+    if (round.info.snapshotDigest) {
+        const captured = round.info.snapshotDigest.slice(0, 12);
+        if (round.currentSnapshotDigest && round.currentSnapshotDigest !== round.info.snapshotDigest) {
+            header.append(withText("div", "notice", `Captured snapshot ${captured} · working tree is now ${round.currentSnapshotDigest.slice(0, 12)} (differs from reviewed snapshot)`));
+        }
+        else if (round.currentSnapshotDigest) {
+            header.append(withText("p", "muted", `Snapshot ${captured} · matches working tree`));
+        }
+        else {
+            header.append(withText("p", "muted", `Snapshot ${captured}`));
+        }
+    }
+    if (review.rounds.at(-1)?.number !== round.info.number) {
         header.append(withText("div", "notice", `A newer round is available (round ${review.rounds.at(-1)?.number}). Select it when ready.`));
+    }
     root.append(header);
     if (review.request)
         root.append(withText("div", "request", review.request));
@@ -278,6 +569,32 @@ function renderDetails() {
         root.append(withText("div", "look-for", review.lookFor.map(item => `• ${item}`).join("\n")));
     if (round.info.summary)
         root.append(withText("div", "summary", round.info.summary));
+    const attention = round.attention ?? [];
+    if (attention.length) {
+        root.append(withText("h2", "", "Attention (advisory)"));
+        for (const signal of attention) {
+            const card = el("div", "comment");
+            card.append(withText("div", "comment-label", `${signal.level.toUpperCase()} · ${signal.title}`), text(signal.detail));
+            root.append(card);
+        }
+    }
+    const evidence = round.evidence ?? [];
+    if (evidence.length) {
+        root.append(withText("h2", "", `Checks (${evidence.length})`));
+        for (const item of evidence) {
+            const card = el("div", "comment");
+            const label = el("div", "comment-label");
+            label.append(text(`${item.check} · ${item.provider} · ${item.result}`), withText("span", "muted", item.verified ? "Verified" : "Unverified"));
+            const meta = [
+                item.provenance.replaceAll("_", " "),
+                ...(item.runId ? [`run ${item.runId}`] : []),
+                `snapshot ${item.digest.slice(0, 12)}`,
+                ...(item.stale ? ["stale"] : []),
+            ].join(" · ");
+            card.append(label, withText("div", "muted", meta));
+            root.append(card);
+        }
+    }
     const controls = el("div", "round-controls");
     controls.append(text("Round"));
     const select = document.createElement("select");
@@ -299,11 +616,18 @@ function renderDetails() {
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = state.onlySince;
-        checkbox.onchange = () => { if (protectDraft()) {
-            checkbox.checked = state.onlySince;
-            return;
-        } state.onlySince = checkbox.checked; const paths = visibleFiles().map(file => file.path); if (!paths.includes(state.selectedFile ?? ""))
-            state.selectedFile = paths[0]; renderDetails(); renderDiff(); };
+        checkbox.onchange = () => {
+            if (protectDraft()) {
+                checkbox.checked = state.onlySince;
+                return;
+            }
+            state.onlySince = checkbox.checked;
+            const paths = visibleFiles().map(file => file.path);
+            if (!paths.includes(state.selectedFile ?? ""))
+                state.selectedFile = paths[0];
+            renderDetails();
+            renderDiff();
+        };
         label.append(checkbox, text(` Changes since round ${state.interdiff.earlier}`));
         controls.append(label);
     }
@@ -311,13 +635,20 @@ function renderDetails() {
     const actions = el("div", "review-actions");
     const approve = withText("button", "approve-button", "Approve");
     approve.type = "button";
-    approve.disabled = !canDecide();
+    approve.disabled = writing || !canDecide();
     approve.onclick = () => { void submitVerdict("approved"); };
     const request = withText("button", "request-button", "Request changes");
     request.type = "button";
-    request.disabled = !canDecide() || round.comments.length === 0;
+    request.disabled = writing || !canDecide() || round.comments.length === 0;
     request.onclick = () => { void submitVerdict("changes_requested"); };
     actions.append(approve, request);
+    if (review.status !== "closed") {
+        const close = withText("button", "secondary-button", "Close review");
+        close.type = "button";
+        close.disabled = writing;
+        close.onclick = () => { void closeReview(); };
+        actions.append(close);
+    }
     root.append(actions);
     const files = el("div", "file-list");
     for (const source of visibleFiles()) {
@@ -325,8 +656,14 @@ function renderDetails() {
         const button = withText("button", `file-button${file.path === state.selectedFile ? " selected" : ""}`, "");
         button.type = "button";
         button.setAttribute("aria-label", `${file.viewed ? "Viewed" : "Unviewed"} ${file.path}`);
-        activate(button, () => { if (protectDraft())
-            return; state.selectedFile = file.path; state.draft = { body: "", path: file.path }; renderDetails(); renderDiff(); });
+        activate(button, () => {
+            if (protectDraft())
+                return;
+            state.selectedFile = file.path;
+            state.draft = { body: "", path: file.path };
+            renderDetails();
+            renderDiff();
+        });
         button.append(withText("span", `view-dot${file.viewed ? " viewed" : ""}`, file.viewed ? "✓" : "•"), withText("span", "file-name", file.path), withText("span", "file-stat", file.change));
         files.append(button);
     }
@@ -334,14 +671,40 @@ function renderDetails() {
     for (const comment of round.comments.filter(item => !item.line))
         appendComment(root, comment, true);
     renderCommentForm(root);
+    if (sameDetail)
+        root.scrollTop = savedScrollTop;
     if (selection) {
         const input = byId("comment-body");
         input.focus();
         input.setSelectionRange(selection[0], selection[1]);
     }
 }
-function renderCommentForm(root) { const form = el("form", "comment-form"); form.append(withText("label", "muted", `Comment on ${targetLabel()}`)); const input = document.createElement("textarea"); input.id = "comment-body"; input.disabled = writing; input.rows = 4; input.placeholder = "Leave a comment…"; input.value = state.draft.body; input.setAttribute("aria-label", "Comment text"); input.oninput = () => { state.draft.body = input.value; }; form.append(input); const submit = withText("button", "primary-button", "Add comment"); submit.type = "submit"; const general = withText("button", "secondary-button", "General comment"); general.type = "button"; general.onclick = () => { targetComment(); }; const clearButton = withText("button", "secondary-button", "Clear"); clearButton.type = "button"; clearButton.onclick = () => { if (writing)
-    return; state.draft = { body: "" }; renderDetails(); renderDiff(); }; form.append(submit, general, clearButton); form.onsubmit = event => { event.preventDefault(); void submitComment(); }; root.append(form); }
+function renderCommentForm(root) {
+    const form = el("form", "comment-form");
+    form.append(withText("label", "muted", `Comment on ${targetLabel()}`));
+    const input = document.createElement("textarea");
+    input.id = "comment-body";
+    input.disabled = writing;
+    input.rows = 4;
+    input.placeholder = "Leave a comment…";
+    input.value = state.draft.body;
+    input.setAttribute("aria-label", "Comment text");
+    input.oninput = () => { state.draft.body = input.value; };
+    form.append(input);
+    const submit = withText("button", "primary-button", "Add comment");
+    submit.type = "submit";
+    submit.disabled = writing;
+    const general = withText("button", "secondary-button", "General comment");
+    general.type = "button";
+    general.onclick = () => { targetComment(); };
+    const clearButton = withText("button", "secondary-button", "Clear");
+    clearButton.type = "button";
+    clearButton.onclick = () => { if (writing)
+        return; state.draft = { body: "" }; renderDetails(); renderDiff(); };
+    form.append(submit, general, clearButton);
+    form.onsubmit = event => { event.preventDefault(); void submitComment(); };
+    root.append(form);
+}
 async function submitComment() {
     const review = state.review;
     const round = state.round;
@@ -352,7 +715,7 @@ async function submitComment() {
     ++readGeneration;
     renderDetails();
     try {
-        await invoke("add_comment", { id: review.id, round: round.info.number, path: state.draft.path, line: state.draft.line, side: state.draft.side, body });
+        await invoke("add_comment", reviewArgs({ id: review.id, round: round.info.number, path: state.draft.path, line: state.draft.line, side: state.draft.side, body }));
         state.draft = { body: "" };
         renderDetails();
         await loadRound(review.id, round.info.number, true);
@@ -368,14 +731,19 @@ async function submitComment() {
 async function submitVerdict(verdict) {
     const review = state.review;
     const round = state.round;
-    if (!review || !round || !canDecide() || (verdict === "changes_requested" && round.comments.length === 0) || protectDraft())
+    if (writing || !review || !round || !canDecide() || (verdict === "changes_requested" && round.comments.length === 0) || protectDraft())
         return;
     writing = true;
     ++readGeneration;
     renderDetails();
     try {
-        await invoke("set_verdict", { id: review.id, round: round.info.number, verdict });
+        await invoke("set_verdict", reviewArgs({ id: review.id, round: round.info.number, verdict }));
         await loadReview(review.id, true);
+        const summary = state.reviews.find(item => item.id === review.id);
+        if (summary && state.review && state.page !== "tutorial") {
+            summary.status = state.review.status;
+            renderList();
+        }
     }
     catch (error) {
         showError(error);
@@ -385,122 +753,277 @@ async function submitVerdict(verdict) {
         renderDetails();
     }
 }
-async function deleteComment(comment) { const review = state.review; const round = state.round; if (!review || !round)
-    return; try {
-    await invoke("delete_comment", { id: review.id, round: round.info.number, comment: comment.id });
-    await loadRound(review.id, round.info.number, true);
-}
-catch (error) {
-    showError(error);
-} }
-async function toggleViewed(file) { const review = state.review; const round = state.round; if (!review || !round)
-    return; try {
-    await invoke("set_viewed", { id: review.id, round: round.info.number, path: file.path, viewed: !file.viewed });
-    await loadRound(review.id, round.info.number, true);
-}
-catch (error) {
-    showError(error);
-} }
-function renderDiff() { const root = byId("diff-pane"); clear(root); const round = state.round; const path = state.selectedFile; if (!round || !path) {
-    root.append(withText("div", "empty", "Select a file"));
-    return;
-} const source = state.onlySince ? state.interdiff?.files.find(file => file.path === path) : round.files.find(file => file.path === path); if (!source)
-    return; const header = el("header", "diff-header"); header.append(withText("h2", "", path)); const modes = el("div", "diff-modes"); for (const mode of ["unified", "side-by-side"]) {
-    const button = withText("button", `secondary-button${state.diffMode === mode ? " selected" : ""}`, mode === "unified" ? "Unified" : "Side by side");
-    button.type = "button";
-    button.setAttribute("aria-pressed", String(state.diffMode === mode));
-    button.onclick = () => { state.diffMode = mode; localStorage.setItem("review-desk-diff-mode", mode); renderDiff(); };
-    modes.append(button);
-} header.append(modes); const copy = withText("button", "secondary-button", "Copy path"); copy.type = "button"; copy.onclick = () => { void navigator.clipboard?.writeText(path); }; header.append(copy); const file = activeFile(); if (file) {
-    const viewed = withText("button", "secondary-button", file.viewed ? "Mark unviewed" : "Mark viewed");
-    viewed.type = "button";
-    viewed.onclick = () => { void toggleViewed(file); };
-    header.append(viewed);
-} root.append(header); if ("notice" in source && source.notice) {
-    root.append(withText("div", "notice", source.notice));
-} if ("kind" in source && source.kind === "unreadable") {
-    root.append(withText("div", "notice", "Content unavailable; changes cannot be ruled out."));
-    return;
-} if (source.patch) {
-    const comments = round.comments.filter(comment => comment.path === path);
-    if (state.diffMode === "side-by-side")
-        renderSideBySide(root, source.patch, comments);
-    else
-        renderPatch(root, source.patch, comments);
-}
-else
-    root.append(withText("div", "empty", "No textual changes. File metadata or path may have changed.")); }
-function renderPatch(root, patch, comments) { const container = el("div", "patch"); if (state.onlySince)
-    for (const comment of state.earlierComments.filter(item => item.path === state.selectedFile || !item.path))
-        appendComment(container, comment, false); for (const row of parsePatch(patch)) {
-    if (row.kind === "hunk") {
-        container.append(withText("div", "diff-row hunk", row.text));
-        continue;
-    }
-    const node = withText("button", `diff-row ${row.kind}`, "");
-    node.type = "button";
-    node.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`;
-    node.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "));
-    appendHighlightedCode(node, row.text, state.selectedFile ?? "");
-    activate(node, () => { if (state.onlySince && row.kind === "removed") {
-        showError("Comments on earlier-round lines must be added in the full diff.");
+async function closeReview() {
+    const review = state.review;
+    if (writing || !review || review.status === "closed" || protectDraft())
         return;
-    } targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); });
-    container.append(node);
-    for (const comment of comments.filter(item => item.line === (row.kind === "removed" ? row.oldLine : row.newLine) && (item.side !== "old" || row.kind === "removed")))
-        appendComment(container, comment, true);
-} root.append(container); }
+    writing = true;
+    ++readGeneration;
+    renderDetails();
+    try {
+        await invoke("close_review", reviewArgs({ id: review.id }));
+        await loadReview(review.id, true);
+        const summary = state.reviews.find(item => item.id === review.id);
+        if (summary && state.review && state.page !== "tutorial") {
+            summary.status = state.review.status;
+            renderList();
+        }
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        writing = false;
+        renderDetails();
+    }
+}
+async function deleteComment(comment) {
+    const review = state.review;
+    const round = state.round;
+    if (writing || !review || !round)
+        return;
+    writing = true;
+    ++readGeneration;
+    renderDetails();
+    try {
+        await invoke("delete_comment", reviewArgs({ id: review.id, round: round.info.number, comment: comment.id }));
+        await loadRound(review.id, round.info.number, true);
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        writing = false;
+        renderDetails();
+    }
+}
+async function toggleViewed(file) {
+    const review = state.review;
+    const round = state.round;
+    if (writing || !review || !round)
+        return;
+    writing = true;
+    ++readGeneration;
+    renderDetails();
+    try {
+        await invoke("set_viewed", reviewArgs({ id: review.id, round: round.info.number, path: file.path, viewed: !file.viewed }));
+        await loadRound(review.id, round.info.number, true);
+    }
+    catch (error) {
+        showError(error);
+    }
+    finally {
+        writing = false;
+        renderDetails();
+    }
+}
+function renderDiff() {
+    const root = byId("diff-pane");
+    const round = state.round;
+    const path = state.selectedFile;
+    const diffKey = round && path ? `${state.page}:${state.selectedId ?? ""}:${round.info.number}:${path}:${state.onlySince}` : undefined;
+    const sameDiff = diffKey !== undefined && diffKey === lastRenderedDiffKey;
+    const savedScrollTop = sameDiff && typeof root.scrollTop === "number" ? root.scrollTop : 0;
+    clear(root);
+    if (!round || !path) {
+        lastRenderedDiffKey = undefined;
+        root.append(withText("div", "empty", "Select a file"));
+        return;
+    }
+    const source = state.onlySince ? state.interdiff?.files.find(file => file.path === path) : round.files.find(file => file.path === path);
+    if (!source) {
+        lastRenderedDiffKey = undefined;
+        return;
+    }
+    const header = el("header", "diff-header");
+    header.append(withText("h2", "", path));
+    const modes = el("div", "diff-modes");
+    for (const mode of ["unified", "side-by-side"]) {
+        const button = withText("button", `secondary-button${state.diffMode === mode ? " selected" : ""}`, mode === "unified" ? "Unified" : "Side by side");
+        button.type = "button";
+        button.setAttribute("aria-pressed", String(state.diffMode === mode));
+        button.onclick = () => { state.diffMode = mode; localStorage.setItem("review-desk-diff-mode", mode); renderDiff(); };
+        modes.append(button);
+    }
+    header.append(modes);
+    const copy = withText("button", "secondary-button", "Copy path");
+    copy.type = "button";
+    copy.onclick = () => { void navigator.clipboard?.writeText(path); };
+    header.append(copy);
+    const file = activeFile();
+    if (file) {
+        const viewed = withText("button", "secondary-button", file.viewed ? "Mark unviewed" : "Mark viewed");
+        viewed.type = "button";
+        viewed.disabled = writing;
+        viewed.onclick = () => { void toggleViewed(file); };
+        header.append(viewed);
+    }
+    root.append(header);
+    if ("notice" in source && source.notice) {
+        root.append(withText("div", "notice", source.notice));
+    }
+    if ("kind" in source && source.kind === "unreadable") {
+        root.append(withText("div", "notice", "Content unavailable; changes cannot be ruled out."));
+        lastRenderedDiffKey = diffKey;
+        if (sameDiff)
+            root.scrollTop = savedScrollTop;
+        return;
+    }
+    if (source.patch) {
+        const comments = round.comments.filter(comment => comment.path === path);
+        if (state.diffMode === "side-by-side")
+            renderSideBySide(root, source.patch, comments);
+        else
+            renderPatch(root, source.patch, comments);
+    }
+    else {
+        root.append(withText("div", "empty", "No textual changes. File metadata or path may have changed."));
+    }
+    lastRenderedDiffKey = diffKey;
+    if (sameDiff)
+        root.scrollTop = savedScrollTop;
+}
+function renderPatch(root, patch, comments) {
+    const container = el("div", "patch");
+    if (state.onlySince) {
+        for (const comment of state.earlierComments.filter(item => item.path === state.selectedFile || !item.path)) {
+            appendComment(container, comment, false);
+        }
+    }
+    for (const row of parsePatch(patch)) {
+        if (row.kind === "hunk") {
+            container.append(withText("div", "diff-row hunk", row.text));
+            continue;
+        }
+        const node = withText("button", `diff-row ${row.kind}`, "");
+        node.type = "button";
+        node.title = unifiedRowTooltip(row);
+        node.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "));
+        appendHighlightedCode(node, row.text, state.selectedFile ?? "");
+        activate(node, () => {
+            if (state.onlySince && row.kind === "removed") {
+                showError("Comments on earlier-round lines must be added in the full diff.");
+                return;
+            }
+            const target = unifiedRowTarget(row);
+            targetComment(state.selectedFile, target.line, target.side);
+        });
+        container.append(node);
+        for (const comment of comments.filter(item => matchesUnifiedComment(row, item))) {
+            appendComment(container, comment, true);
+        }
+    }
+    root.append(container);
+}
 function commentable(row) { return isCommentableDiffRow(row); }
-function renderSideBySide(root, patch, comments) { const container = el("div", "side-by-side"); const labels = el("div", "side-labels"); labels.append(withText("span", "side-label", state.onlySince ? `Round ${state.interdiff?.earlier ?? 1}` : "Before"), withText("span", "side-label", state.onlySince ? `Round ${state.selectedRound ?? 1}` : "After")); container.append(labels); if (state.onlySince)
-    for (const comment of state.earlierComments.filter(item => item.path === state.selectedFile || !item.path))
-        appendComment(container, comment, false); for (const row of toSideBySide(parsePatch(patch))) {
-    if (row.kind === "hunk") {
-        container.append(withText("div", "side-hunk", row.left?.text ?? ""));
-        continue;
+function renderSideBySide(root, patch, comments) {
+    const container = el("div", "side-by-side");
+    const labels = el("div", "side-labels");
+    labels.append(withText("span", "side-label", state.onlySince ? `Round ${state.interdiff?.earlier ?? 1}` : "Before"), withText("span", "side-label", state.onlySince ? `Round ${state.selectedRound ?? 1}` : "After"));
+    container.append(labels);
+    if (state.onlySince) {
+        for (const comment of state.earlierComments.filter(item => item.path === state.selectedFile || !item.path)) {
+            appendComment(container, comment, false);
+        }
     }
-    const pair = el("div", "side-pair");
-    pair.append(renderSideCell(row.left, comments), renderSideCell(row.right, comments));
-    container.append(pair);
-} root.append(container); }
-function renderSideCell(row, comments) { const cell = el("div", `side-cell${row ? ` ${row.kind}` : " placeholder"}`); if (!row || !commentable(row))
-    return cell; const button = withText("button", "side-line", ""); button.type = "button"; button.title = `${row.kind === "removed" ? "Base" : "Current"} line ${row.oldLine ?? row.newLine}`; button.append(withText("span", "line", row.oldLine ? String(row.oldLine) : ""), withText("span", "line", row.newLine ? String(row.newLine) : ""), text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " ")); appendHighlightedCode(button, row.text, state.selectedFile ?? ""); activate(button, () => { if (state.onlySince && row.kind === "removed") {
-    showError("Comments on earlier-round lines must be added in the full diff.");
-    return;
-} targetComment(state.selectedFile, row.kind === "removed" ? row.oldLine : row.newLine, row.kind === "removed" ? "old" : "new"); }); cell.append(button); for (const comment of comments.filter(item => item.line === (row.kind === "removed" ? row.oldLine : row.newLine) && item.side === (row.kind === "removed" ? "old" : "new")))
-    appendComment(cell, comment, true); return cell; }
-function appendComment(root, comment, allowDelete) { const card = el("article", "comment"); const label = el("div", "comment-label"); label.append(text(`${comment.path ?? "General"}${comment.line ? `:${comment.line} (${comment.side === "old" ? "base" : "current"})` : ""}`)); if (allowDelete && !state.round?.info.verdict) {
-    const remove = withText("button", "comment-delete", "Delete");
-    remove.type = "button";
-    remove.onclick = () => { void deleteComment(comment); };
-    label.append(remove);
-} card.append(label, text(comment.body)); root.append(card); }
-byId("refresh").onclick = () => { void refresh(); };
-document.addEventListener("keydown", event => { if (event.target instanceof HTMLTextAreaElement) {
-    if (event.key === "Escape" && !writing) {
-        state.draft = { body: "" };
-        renderDetails();
-        renderDiff();
+    for (const row of toSideBySide(parsePatch(patch))) {
+        if (row.kind === "hunk") {
+            container.append(withText("div", "side-hunk", row.left?.text ?? ""));
+            continue;
+        }
+        const pair = el("div", "side-pair");
+        pair.append(renderSideCell(row.left, "left", comments), renderSideCell(row.right, "right", comments));
+        container.append(pair);
     }
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        void submitComment();
-    }
-    return;
-} if (event.target instanceof HTMLInputElement)
-    return; if (event.key === "r") {
-    event.preventDefault();
-    void refresh();
-} if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    const files = visibleFiles();
-    const index = files.findIndex(file => file.path === state.selectedFile);
-    const next = event.key === "ArrowDown" ? index + 1 : index - 1;
-    if (files[next]) {
-        if (protectDraft())
+    root.append(container);
+}
+function renderSideCell(row, column, comments) {
+    const cell = el("div", `side-cell${row ? ` ${row.kind}` : " placeholder"}`);
+    if (!row || !commentable(row))
+        return cell;
+    const button = withText("button", "side-line", "");
+    button.type = "button";
+    if (button.style)
+        button.style.gridTemplateColumns = "52px 18px minmax(0, 1fr)";
+    button.title = sideCellTooltip(row, column);
+    const lineNumber = column === "left" ? row.oldLine : row.newLine;
+    const marker = column === "left"
+        ? (row.kind === "removed" ? "-" : " ")
+        : (row.kind === "added" ? "+" : " ");
+    button.append(withText("span", "line", lineNumber ? String(lineNumber) : ""), text(marker));
+    appendHighlightedCode(button, row.text, state.selectedFile ?? "");
+    activate(button, () => {
+        if (state.onlySince && column === "left") {
+            showError("Comments on earlier-round lines must be added in the full diff.");
             return;
-        state.selectedFile = files[next].path;
-        renderDetails();
-        renderDiff();
+        }
+        const target = sideCellTarget(row, column);
+        targetComment(state.selectedFile, target.line, target.side);
+    });
+    cell.append(button);
+    for (const comment of comments.filter(item => matchesSideComment(row, column, item))) {
+        appendComment(cell, comment, true);
     }
-} });
+    return cell;
+}
+function appendComment(root, comment, allowDelete) {
+    const card = el("article", "comment");
+    const label = el("div", "comment-label");
+    label.append(text(`${comment.path ?? "General"}${comment.line ? `:${comment.line} (${comment.side === "old" ? "base" : "current"})` : ""}`));
+    if (allowDelete && !state.round?.info.verdict) {
+        const remove = withText("button", "comment-delete", "Delete");
+        remove.type = "button";
+        remove.disabled = writing;
+        remove.onclick = () => { void deleteComment(comment); };
+        label.append(remove);
+    }
+    card.append(label, text(comment.body));
+    root.append(card);
+}
+function manualRefresh() {
+    if (state.page === "tutorial") {
+        if (state.selectedId)
+            void loadReview(state.selectedId, true);
+        return;
+    }
+    if (state.page === "setup")
+        return;
+    void refresh();
+}
+byId("refresh").onclick = manualRefresh;
+document.addEventListener("keydown", event => {
+    if (event.target instanceof HTMLTextAreaElement) {
+        if (event.key === "Escape" && !writing) {
+            state.draft = { body: "" };
+            renderDetails();
+            renderDiff();
+        }
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            void submitComment();
+        }
+        return;
+    }
+    if (event.target instanceof HTMLInputElement || (typeof HTMLSelectElement !== "undefined" && event.target instanceof HTMLSelectElement))
+        return;
+    if (event.key === "r") {
+        event.preventDefault();
+        manualRefresh();
+    }
+    if (state.page === "setup")
+        return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const files = visibleFiles();
+        const index = files.findIndex(file => file.path === state.selectedFile);
+        const next = event.key === "ArrowDown" ? index + 1 : index - 1;
+        if (files[next]) {
+            if (protectDraft())
+                return;
+            state.selectedFile = files[next].path;
+            renderDetails();
+            renderDiff();
+        }
+    }
+});
 void refresh();
 setInterval(() => { void refresh(); }, 2000);
