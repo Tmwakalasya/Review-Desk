@@ -5,10 +5,7 @@ use review_desk::metrics::RETENTION_DAYS;
 use review_desk::snapshot;
 use review_desk::store::{NewReview, Store, Verdict, now};
 use rusqlite::Connection;
-#[cfg(unix)]
-use std::io::Write;
-#[cfg(unix)]
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 fn setup() -> (Repository, Store) {
     let repo = Repository::new();
@@ -143,42 +140,138 @@ fn closing_an_already_closed_review_is_idempotent_for_metrics() {
     assert_eq!(store.metrics_status().unwrap().event_count, before + 1);
 }
 
-#[cfg(unix)]
 #[test]
-fn runner_failures_do_not_record_metrics() {
+fn failure_metrics_respect_explicit_db_flag() {
     let repo = Repository::new();
-    let path = repo.0.join("metrics.db");
-    let mut store = Store::open(&path).unwrap();
-    store.enable_metrics().unwrap();
-    let before = store.metrics_status().unwrap().event_count;
-    drop(store);
+    let prod_db = repo.0.join("prod.db");
+    let custom_db = repo.0.join("custom.db");
+    let missing_db = repo.0.join("missing.db");
 
-    let mut child = Command::new("script")
-        .args([
-            "-q",
-            "/dev/null",
-            env!("CARGO_BIN_EXE_review-desk"),
-            "run",
-            "--repo",
-            repo.0.to_str().unwrap(),
-            "--timeout-ms",
-            "1000",
-            "--max-log-bytes",
-            "128",
-            "--",
-            "/bin/false",
-        ])
-        .env("REVIEW_DESK_DB", &path)
-        .stdin(Stdio::piped())
-        .spawn()
+    let mut prod_store = Store::open(&prod_db).unwrap();
+    prod_store.enable_metrics().unwrap();
+    let prod_before = prod_store.metrics_status().unwrap().event_count;
+    drop(prod_store);
+
+    // Failing with a nonexistent --db path must neither create it nor touch prod.db.
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args(["mcp", "--db", missing_db.to_str().unwrap()])
+        .env("REVIEW_DESK_DB", &prod_db)
+        .output()
         .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    input.write_all(b"RUN\n").unwrap();
-    input.flush().unwrap();
-    let output = child.wait_with_output().unwrap();
-    drop(input);
+    assert!(!output.status.success());
+    assert!(!missing_db.exists());
+    let prod_store = Store::open(&prod_db).unwrap();
+    assert_eq!(
+        prod_store.metrics_status().unwrap().event_count,
+        prod_before
+    );
+    drop(prod_store);
+
+    // Failing with an existing --db path (metrics enabled) records command_failed there
+    // and leaves prod.db untouched.
+    let mut custom_store = Store::open(&custom_db).unwrap();
+    custom_store.enable_metrics().unwrap();
+    let custom_before = custom_store.metrics_status().unwrap().event_count;
+    drop(custom_store);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args(["mcp", "--db", custom_db.to_str().unwrap()])
+        .env("REVIEW_DESK_DB", &prod_db)
+        .output()
+        .unwrap();
     assert!(!output.status.success());
 
-    let store = Store::open(&path).unwrap();
-    assert_eq!(store.metrics_status().unwrap().event_count, before);
+    let prod_store = Store::open(&prod_db).unwrap();
+    assert_eq!(
+        prod_store.metrics_status().unwrap().event_count,
+        prod_before
+    );
+    drop(prod_store);
+
+    let custom_store = Store::open(&custom_db).unwrap();
+    assert_eq!(
+        custom_store.metrics_status().unwrap().event_count,
+        custom_before + 1
+    );
+    drop(custom_store);
+
+    let conn = Connection::open(&custom_db).unwrap();
+    let failed_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM metrics_events WHERE event = 'command_failed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(failed_count, 1);
+    drop(conn);
+
+    // Inline --db=VALUE form is also respected even when argument parsing fails.
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args([
+            "mcp",
+            &format!("--db={}", custom_db.to_str().unwrap()),
+            "--not-a-valid-flag",
+        ])
+        .env("REVIEW_DESK_DB", &prod_db)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+
+    let prod_store = Store::open(&prod_db).unwrap();
+    assert_eq!(
+        prod_store.metrics_status().unwrap().event_count,
+        prod_before
+    );
+    drop(prod_store);
+
+    let custom_store = Store::open(&custom_db).unwrap();
+    assert_eq!(
+        custom_store.metrics_status().unwrap().event_count,
+        custom_before + 2
+    );
+    drop(custom_store);
+
+    // Failing hook invocations with --db also isolate failure metrics from prod.db.
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args(["hook", "stop", "--db", custom_db.to_str().unwrap(), "extra"])
+        .env("REVIEW_DESK_DB", &prod_db)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+
+    let prod_store = Store::open(&prod_db).unwrap();
+    assert_eq!(
+        prod_store.metrics_status().unwrap().event_count,
+        prod_before
+    );
+    drop(prod_store);
+
+    let custom_store = Store::open(&custom_db).unwrap();
+    assert_eq!(
+        custom_store.metrics_status().unwrap().event_count,
+        custom_before + 3
+    );
+    drop(custom_store);
+
+    // Without --db (or when --db appears only after `--`), failures still record in prod.db.
+    let output = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args(["show", "--", "--db", custom_db.to_str().unwrap()])
+        .env("REVIEW_DESK_DB", &prod_db)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+
+    let prod_store = Store::open(&prod_db).unwrap();
+    assert_eq!(
+        prod_store.metrics_status().unwrap().event_count,
+        prod_before + 1
+    );
+    drop(prod_store);
+
+    let custom_store = Store::open(&custom_db).unwrap();
+    assert_eq!(
+        custom_store.metrics_status().unwrap().event_count,
+        custom_before + 3
+    );
 }
