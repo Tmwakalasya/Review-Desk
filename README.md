@@ -201,11 +201,12 @@ shown as unverified; evidence from an earlier round is shown as stale after a
 resubmission. The Mac app and `review-desk show` display these records.
 
 **Upgrading from earlier versions:** the first database open upgrades it to
-schema v5 to record session ownership, snapshot digests, check evidence, and
-local opt-in metrics. Review Desk keeps a versioned backup alongside the
-database before upgrading; existing reviews, rounds, comments, and captured
-files are preserved. Older app/CLI versions cannot open a v5 database, so update
-both together. Project setup uses the CLI bundled inside the app.
+schema v6 to record session ownership, snapshot digests, check evidence, local
+opt-in metrics, and multi-line comment ranges. Review Desk keeps a versioned
+backup alongside the database before upgrading; existing reviews, rounds,
+comments, and captured files are preserved. Older app/CLI versions cannot open
+a v6 database, so update both together. Project setup uses the CLI bundled
+inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.
 Both use the local Rust dependencies. `make app` builds the complete app bundle.
@@ -254,17 +255,24 @@ These controls work for both full diffs and comparisons between review rounds.
 Three columns: the inbox (grouped by who has to act next), the review (request,
 what to look for, the agent's summary, rounds, files), and the diff.
 
-- Hover a line and click **+** to comment on it; comments appear under the line.
+- Hover a line and click **+** to comment on it, or **Shift-click** another line
+  to comment on a multi-line range; comments appear beneath the commented lines.
+- Press **⌘F** to search within the diff, jump between hunks with **⌥⌘↓ / ⌥⌘↑**,
+  and expand auto-collapsed lockfiles or generated files on demand.
 - From round 2 on, **Only changes since round N** shows just the agent's new
   work, with your earlier comments placed next to the code they were about.
 - **Request changes** sends your comments to the agent; **Approve** accepts the
   round. Agents that are waiting pick the decision up within seconds.
+- Right-click a review in the inbox (or use **Review → Delete Review…**) to
+  permanently delete a review from your local database.
 - The app checks the database every two seconds, so new submissions appear on
   their own.
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘] / ⌘[ | Next / previous file |
+| ⌥⌘↓ / ⌥⌘↑ | Next / previous hunk |
+| ⌘F | Find in diff |
 | ⇧⌘V | Mark file viewed |
 | ⇧⌘I | Only changes since last round |
 | ⇧⌘C | Comment on file |
