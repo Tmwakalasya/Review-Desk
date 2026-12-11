@@ -319,6 +319,7 @@ fn status_redacts_undecided_comments_and_omits_file_blobs() {
             &NewComment {
                 path: Some("change.txt"),
                 line: Some((1, Side::New)),
+                end_line: None,
                 body: "PRIVATE_UNDECIDED_COMMENT_999",
             },
         )
@@ -467,6 +468,7 @@ fn status_redacts_undecided_comments_and_omits_file_blobs() {
             &NewComment {
                 path: None,
                 line: None,
+                end_line: None,
                 body: "NEVER_DECIDED_ROUND2_SECRET",
             },
         )
@@ -550,6 +552,7 @@ fn status_redacts_undecided_comments_and_omits_file_blobs() {
             &NewComment {
                 path: None,
                 line: None,
+                end_line: None,
                 body: "CLOSED_PRIVATE_SECRET",
             },
         )

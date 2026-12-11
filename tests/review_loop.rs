@@ -557,6 +557,7 @@ fn snapshot_preserves_crlf_working_content_and_line_coordinates() {
             &NewComment {
                 path: Some("lines.txt"),
                 line: Some((2, Side::New)),
+                end_line: None,
                 body: "Check the changed line",
             },
         )
@@ -595,6 +596,7 @@ fn store_persists_state_and_tracks_viewed_files() {
             &NewComment {
                 path: Some("a.txt"),
                 line: Some((1, Side::Old)),
+                end_line: None,
                 body: "was one",
             },
         )
@@ -930,4 +932,322 @@ fn v1_backfill_succeeds_with_deleted_repo_and_enforces_pre_approval_freshness() 
         Some(64)
     );
     assert_eq!(r2.status, Status::Approved);
+}
+
+#[test]
+fn multiline_range_comments_render_validate_and_normalize() {
+    let repo = Repository::new();
+    repo.write("a.txt", "old one\nold two\nold three\nold four\n");
+    repo.commit();
+    repo.write(
+        "a.txt",
+        "line one\nline two\nline three\nline four\nline five\nline six\n",
+    );
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Range comments"]);
+
+    // Validation errors.
+    assert!(
+        desk.fails(&["comment", "1", "--file", "a.txt", "--end-line", "4", "Oops"])
+            .contains("An end line requires a starting --line or --old-line.")
+    );
+    assert!(
+        desk.fails(&["comment", "1", "--end-line", "4", "Oops"])
+            .contains("An end line requires a starting --line or --old-line.")
+    );
+    assert!(
+        desk.fails(&[
+            "comment",
+            "1",
+            "--file",
+            "a.txt",
+            "--line",
+            "4",
+            "--end-line",
+            "2",
+            "Backwards",
+        ])
+        .contains("End line 2 must be at or after start line 4.")
+    );
+    assert!(
+        desk.fails(&[
+            "comment",
+            "1",
+            "--file",
+            "a.txt",
+            "--line",
+            "2",
+            "--end-line",
+            "7",
+            "Past end",
+        ])
+        .contains("End line 7 is outside the current version of a.txt, which has 6 lines.")
+    );
+    assert!(
+        desk.fails(&[
+            "comment",
+            "1",
+            "--file",
+            "a.txt",
+            "--old-line",
+            "1",
+            "--end-line",
+            "5",
+            "Past base",
+        ])
+        .contains("End line 5 is outside the base version of a.txt, which has 4 lines.")
+    );
+
+    // Same start and end line normalizes to a single-line comment.
+    let single = desk.ok(&[
+        "comment",
+        "1",
+        "--file",
+        "a.txt",
+        "--line",
+        "5",
+        "--end-line",
+        "5",
+        "Single normalized",
+    ]);
+    assert!(single.contains("on a.txt:5."), "{single}");
+
+    // New-side multi-line range.
+    let new_range = desk.ok(&[
+        "comment",
+        "1",
+        "--file",
+        "a.txt",
+        "--line",
+        "2",
+        "--end-line",
+        "4",
+        "Tighten this block",
+    ]);
+    assert!(new_range.contains("on a.txt:2-4."), "{new_range}");
+
+    // Old-side multi-line range.
+    let old_range = desk.ok(&[
+        "comment",
+        "1",
+        "--file",
+        "a.txt",
+        "--old-line",
+        "1",
+        "--end-line",
+        "2",
+        "Why drop these two?",
+    ]);
+    assert!(old_range.contains("on a.txt:1-2."), "{old_range}");
+
+    let shown = desk.ok(&["show", "1"]);
+    assert!(shown.contains("a.txt:2-4"), "{shown}");
+    assert!(shown.contains("a.txt:1-2 (base)"), "{shown}");
+    assert!(
+        shown.contains("  a.txt:5\n") && !shown.contains("a.txt:5-5"),
+        "{shown}"
+    );
+
+    desk.ok(&["request-changes", "1"]);
+
+    let (code, markdown) = desk.feedback(&["1"]);
+    assert_eq!(code, 3);
+    for expected in [
+        "## 1. a.txt, lines 1-2 of the base version",
+        "> 1 | old one",
+        "> 2 | old two",
+        "  3 | old three",
+        "  4 | old four",
+        "Why drop these two?",
+        "## 2. a.txt:2-4",
+        "  1 | line one",
+        "> 2 | line two",
+        "> 3 | line three",
+        "> 4 | line four",
+        "  5 | line five",
+        "  6 | line six",
+        "Tighten this block",
+        "## 3. a.txt:5",
+        "> 5 | line five",
+        "Single normalized",
+    ] {
+        assert!(
+            markdown.contains(expected),
+            "missing {expected:?} in:\n{markdown}"
+        );
+    }
+    assert!(!markdown.contains("a.txt:5-5"), "{markdown}");
+
+    let (code, raw_json) = desk.feedback(&["1", "--json"]);
+    assert_eq!(code, 3);
+    let json: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+    let comments = json["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 3);
+
+    assert_eq!(comments[0]["path"], "a.txt");
+    assert_eq!(comments[0]["line"], 1);
+    assert_eq!(comments[0]["end_line"], 2);
+    assert_eq!(comments[0]["side"], "old");
+    assert_eq!(comments[0]["context"].as_array().unwrap().len(), 4);
+
+    assert_eq!(comments[1]["path"], "a.txt");
+    assert_eq!(comments[1]["line"], 2);
+    assert_eq!(comments[1]["end_line"], 4);
+    assert_eq!(comments[1]["side"], "new");
+    assert_eq!(comments[1]["context"].as_array().unwrap().len(), 6);
+
+    assert_eq!(comments[2]["path"], "a.txt");
+    assert_eq!(comments[2]["line"], 5);
+    assert_eq!(comments[2]["end_line"], serde_json::Value::Null);
+    assert_eq!(comments[2]["side"], "new");
+}
+
+#[test]
+fn bridge_supports_range_comments_delete_review_and_list_diffstats() {
+    use review_desk::bridge::handle;
+
+    let repo = Repository::new();
+    repo.write("a.txt", "one\ntwo\nthree\nfour\n");
+    repo.write("b.txt", "keep\nold\n");
+    repo.write("bin.dat", [0, 1, 2]);
+    repo.commit();
+
+    repo.write("a.txt", "one\nTWO\nTHREE\nfour\nfive\n"); // +3 -2
+    repo.write("b.txt", "keep\n"); // +0 -1
+    repo.write("bin.dat", [0, 1, 3]); // binary (+0 -0)
+    repo.write("c.txt", "brand new\n"); // +1 -0
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Diffstats & Bridge"]);
+    desk.ok(&["submit", "--title", "Keep this review"]);
+
+    let call = |request: &str| -> serde_json::Value {
+        serde_json::from_str(&handle(&desk.db, request)).unwrap()
+    };
+
+    // Initial list stats across 4 files: 0 viewed, +4 -3.
+    let list = call(r#"{"op":"list","all":true}"#);
+    let r1_summary = list["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == 1)
+        .unwrap();
+    assert_eq!(r1_summary["files"], 4);
+    assert_eq!(r1_summary["viewed_files"], 0);
+    assert_eq!(r1_summary["added_lines"], 4);
+    assert_eq!(r1_summary["removed_lines"], 3);
+
+    // Mark two files viewed and confirm viewed_files updates.
+    assert!(
+        call(r#"{"op":"viewed","id":1,"round":1,"path":"a.txt","viewed":true}"#)["ok"].is_object()
+    );
+    assert!(
+        call(r#"{"op":"viewed","id":1,"round":1,"path":"c.txt","viewed":true}"#)["ok"].is_object()
+    );
+    let list = call(r#"{"op":"list","all":false}"#);
+    let r1_summary = list["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == 1)
+        .unwrap();
+    assert_eq!(r1_summary["files"], 4);
+    assert_eq!(r1_summary["viewed_files"], 2);
+    assert_eq!(r1_summary["added_lines"], 4);
+    assert_eq!(r1_summary["removed_lines"], 3);
+
+    // Range comments through bridge.
+    let added = call(
+        r#"{"op":"comment","id":1,"round":1,"path":"a.txt","line":2,"end_line":3,"side":"new","body":"Check range"}"#,
+    );
+    assert!(added["ok"]["id"].is_i64(), "{added}");
+    let normalized = call(
+        r#"{"op":"comment","id":1,"round":1,"path":"a.txt","line":4,"end_line":4,"side":"new","body":"Normalized"}"#,
+    );
+    assert!(normalized["ok"]["id"].is_i64(), "{normalized}");
+    assert!(
+        call(
+            r#"{"op":"comment","id":1,"round":1,"path":"a.txt","end_line":3,"body":"Missing start"}"#
+        )["error"]
+            .as_str()
+            .unwrap()
+            .contains("An end line requires a starting --line or --old-line.")
+    );
+    let round = call(r#"{"op":"round","id":1,"number":1}"#);
+    assert_eq!(round["ok"]["comments"][0]["line"], 2);
+    assert_eq!(round["ok"]["comments"][0]["end_line"], 3);
+    assert_eq!(round["ok"]["comments"][0]["side"], "new");
+    assert_eq!(round["ok"]["comments"][1]["line"], 4);
+    assert_eq!(
+        round["ok"]["comments"][1]["end_line"],
+        serde_json::Value::Null
+    );
+
+    // Submit round 2 with fewer files: list stats reflect ONLY the latest round.
+    repo.write("b.txt", "keep\nold\n");
+    fs::remove_file(repo.0.join("c.txt")).unwrap();
+    desk.ok(&["submit", "--review", "1", "--summary", "Trimmed"]);
+    let list = call(r#"{"op":"list","all":true}"#);
+    let r1_summary = list["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == 1)
+        .unwrap();
+    assert_eq!(r1_summary["rounds"], 2);
+    assert_eq!(r1_summary["files"], 2);
+    assert_eq!(r1_summary["viewed_files"], 0);
+    assert_eq!(r1_summary["added_lines"], 3);
+    assert_eq!(r1_summary["removed_lines"], 2);
+
+    // Attach evidence on round 2 and delete review #1 through the bridge.
+    let digest = call(r#"{"op":"round","id":1,"number":2}"#)["ok"]["info"]["snapshot_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        call(&format!(
+            r#"{{"op":"evidence","review_id":1,"round":2,"digest":"{digest}","provider":"cargo","check":"unit","result":"pass","started_at":1,"finished_at":2}}"#
+        ))["ok"]["evidence_id"]
+            .is_i64()
+    );
+
+    let rev_before_delete = call(r#"{"op":"revision"}"#)["ok"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deleted = call(r#"{"op":"delete_review","id":1}"#);
+    assert_eq!(deleted["ok"]["scope"], "review");
+    assert_eq!(deleted["ok"]["deleted_reviews"], 1);
+    assert_eq!(deleted["ok"]["deleted_rounds"], 2);
+    assert_eq!(deleted["ok"]["deleted_files"], 6);
+    assert_eq!(deleted["ok"]["deleted_comments"], 2);
+    assert_eq!(deleted["ok"]["deleted_evidence"], 1);
+    assert_eq!(deleted["ok"]["remaining_reviews"], 0);
+    assert_eq!(deleted["ok"]["remaining_rounds"], 0);
+    assert_eq!(deleted["ok"]["remaining_files"], 0);
+    assert_eq!(deleted["ok"]["remaining_comments"], 0);
+    assert_eq!(deleted["ok"]["remaining_evidence"], 0);
+
+    let rev_after_delete = call(r#"{"op":"revision"}"#)["ok"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(rev_after_delete, rev_before_delete);
+
+    // Review #1 is gone, deleting again errors, and review #2 remains intact.
+    assert!(call(r#"{"op":"review","id":1}"#)["error"].is_string());
+    assert!(
+        call(r#"{"op":"delete_review","id":1}"#)["error"]
+            .as_str()
+            .unwrap()
+            .contains("Review #1 does not exist.")
+    );
+    let remaining = call(r#"{"op":"list","all":true}"#)["ok"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], 2);
+    assert_eq!(remaining[0]["title"], "Keep this review");
 }
