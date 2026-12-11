@@ -2,10 +2,7 @@ cask "review-desk" do
   arch arm: "arm64"
 
   version "0.8.0"
-  # Replace `:no_check` with the SHA-256 of the signed, notarized release archive
-  # before publishing this cask to `Tmwakalasya/homebrew-tap`:
-  #   shasum -a 256 dist/review-desk-0.8.0-macos-arm64.zip
-  sha256 :no_check
+  sha256 "b077f1cb15c3b3aa1446d85ee61a6763ae683edc2a7278d08089b032891eb612"
 
   url "https://github.com/Tmwakalasya/Review-Desk/releases/download/v#{version}/review-desk-#{version}-macos-#{arch}.zip"
   name "Review Desk"
@@ -18,7 +15,7 @@ cask "review-desk" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sequoia"
+  depends_on macos: :sequoia
 
   # scripts/package.sh archives the versioned staging directory via `ditto --keepParent`,
   # so the app bundle lives inside `review-desk-#{version}-macos-#{arch}/` inside the zip.
