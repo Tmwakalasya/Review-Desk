@@ -38,12 +38,12 @@ After signing, notarizing, and publishing a GitHub Release archive with
 1. Compute the SHA-256 digest of the published archive:
 
    ```sh
-   shasum -a 256 dist/review-desk-0.7.0-macos-arm64.zip
+   shasum -a 256 dist/review-desk-0.8.0-macos-arm64.zip
    ```
 
 2. Update `Casks/review-desk.rb` in `Tmwakalasya/homebrew-tap` (and keep
    `packaging/homebrew/review-desk.rb` in sync):
-   - Set `version "0.7.0"` (matching the GitHub release tag `v0.7.0`).
+   - Set `version "0.8.0"` (matching the GitHub release tag `v0.8.0`).
    - Replace `sha256 :no_check` with the exact 64-character hex digest string,
      e.g. `sha256 "<hex-digest>"`. (`brew audit --cask --strict` requires a
      pinned SHA-256 on versioned releases.)

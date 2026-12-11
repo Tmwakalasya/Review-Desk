@@ -1,10 +1,10 @@
 cask "review-desk" do
   arch arm: "arm64"
 
-  version "0.7.0"
+  version "0.8.0"
   # Replace `:no_check` with the SHA-256 of the signed, notarized release archive
   # before publishing this cask to `Tmwakalasya/homebrew-tap`:
-  #   shasum -a 256 dist/review-desk-0.7.0-macos-arm64.zip
+  #   shasum -a 256 dist/review-desk-0.8.0-macos-arm64.zip
   sha256 :no_check
 
   url "https://github.com/Tmwakalasya/Review-Desk/releases/download/v#{version}/review-desk-#{version}-macos-#{arch}.zip"

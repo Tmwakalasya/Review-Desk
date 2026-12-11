@@ -44,7 +44,7 @@
         "url": "https://review-desk.io/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS 15+",
-        "softwareVersion": "0.7.0",
+        "softwareVersion": "0.8.0",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
         "offers": {
@@ -80,7 +80,7 @@
           },
           {
             "@type": "Question",
-            "name": "How does the v0.7.0 MCP server work, and can an agent approve its own work?",
+            "name": "How does the MCP server work, and can an agent approve its own work?",
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "Review Desk exposes an agent-only MCP stdio server with review.submit, review.status, review.feedback, review.resubmit, and review.evidence scoped to an explicit repository allowlist. It never exposes approval, verdict, or audit-history mutation tools — approvals remain strictly human-only."
@@ -177,7 +177,7 @@
       <div class="shell hero-copy">
         <a class="announcement" href="#v07-capabilities">
           <span class="announce-dot" aria-hidden="true"></span>
-          <span>v0.7.0 · MCP stdio server, check evidence &amp; digest-bound approvals</span>
+          <span>v0.8.0 · Multi-line range comments, ⌘F diff search &amp; digest-bound MCP</span>
           <span class="announce-arrow" aria-hidden="true">→</span>
         </a>
 
@@ -530,11 +530,11 @@
       </div>
     </section>
 
-    <!-- Linear-style Asymmetric Bento Feature Grid (v0.7.0 Capabilities) -->
+    <!-- Linear-style Asymmetric Bento Feature Grid (v0.8.0 Capabilities) -->
     <section id="v07-capabilities" class="section bento-section" aria-labelledby="bento-heading">
       <div class="shell">
         <div class="section-head">
-          <p class="eyebrow">Built for v0.7.0 · Human approval boundary</p>
+          <p class="eyebrow">Built for v0.8.0 · Daily review speed &amp; human boundary</p>
           <h2 id="bento-heading">Precision controls for agent-written&nbsp;code.</h2>
           <p class="section-sub">
             Every round is snapshot-digested, inspectable over CLI or MCP, and bounded so agents can submit work and report checks without ever approving themselves.
@@ -1134,7 +1134,7 @@ Repeat until approved. Do not commit, push, or merge before approval.</code></pr
                 <span>macOS 15+ · Apple silicon · Signed &amp; notarized</span>
               </div>
               <a class="btn btn-primary btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">
-                <span>Download v0.7.0</span>
+                <span>Download v0.8.0</span>
                 <svg class="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M8 2.5v8.2M4.5 7.7 8 11.2l3.5-3.5M3 13.5h10"/>
                 </svg>
@@ -1163,7 +1163,7 @@ Repeat until approved. Do not commit, push, or merge before approval.</code></pr
               <circle cx="60" cy="60" r="44" stroke="currentColor" stroke-width="1" opacity="0.7"/>
               <circle cx="60" cy="60" r="32" stroke="currentColor" stroke-width="1" opacity="0.35"/>
               <text x="60" y="55" text-anchor="middle" fill="currentColor" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11" font-weight="600" letter-spacing="1.6">LOCAL</text>
-              <text x="60" y="70" text-anchor="middle" fill="currentColor" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" opacity="0.75" letter-spacing="1.2">MIT · v0.7</text>
+              <text x="60" y="70" text-anchor="middle" fill="currentColor" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" opacity="0.75" letter-spacing="1.2">MIT · v0.8</text>
             </svg>
           </div>
         </div>
@@ -1282,7 +1282,7 @@ Repeat until approved. Do not commit, push, or merge before approval.</code></pr
       <div class="shell closing-inner">
         <img class="closing-icon" src="assets/icon-180.png" alt="" width="64" height="64" loading="lazy">
         <h2 id="closing-heading">Review before you&nbsp;ship.</h2>
-        <p class="closing-sub">Try Review Desk v0.7.0 on your next coding agent task.</p>
+        <p class="closing-sub">Try Review Desk v0.8.0 on your next coding agent task.</p>
         <div class="closing-actions">
           <a class="btn btn-primary btn-lg" href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">
             <span>Download for macOS</span>
@@ -1312,7 +1312,7 @@ Repeat until approved. Do not commit, push, or merge before approval.</code></pr
         <ul>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for macOS</a></li>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases">Releases</a></li>
-          <li><a href="#v07-capabilities">v0.7.0 capabilities</a></li>
+          <li><a href="#v07-capabilities">v0.8.0 capabilities</a></li>
           <li><a href="#approval-hook">Approval hooks</a></li>
           <li><a href="#setup">Homebrew &amp; CLI setup</a></li>
         </ul>
