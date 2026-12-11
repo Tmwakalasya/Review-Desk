@@ -74,7 +74,11 @@ pub(crate) fn run(root: &Path, args: &[&OsStr], optional: bool) -> Result<Option
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(if optional {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        })
         .spawn()?;
     let mut bytes = Vec::new();
     let read = child
