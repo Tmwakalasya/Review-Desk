@@ -16,9 +16,14 @@ struct ReviewPane: View {
                                 RequestSection(review: review)
                             }
                             RoundSection(review: review, round: round)
-                            AttentionSection(signals: round.attention)
-                            EvidenceSection(evidence: round.evidence)
                             FilesSection(round: round)
+                            if !round.evidence.isEmpty {
+                                EvidenceSection(evidence: round.evidence)
+                            }
+                            let notableSignals = round.attention.filter { $0.level != .info }
+                            if !notableSignals.isEmpty {
+                                AttentionSection(signals: notableSignals)
+                            }
                         }
                         .padding(.horizontal, 18)
                         .padding(.top, 16)
@@ -49,42 +54,36 @@ private struct AttentionSection: View {
                     .foregroundStyle(Theme.tertiary)
                     .help("Rule-based cues only. They do not judge correctness or change review state.")
             }
-            if signals.isEmpty {
-                Text("No rule-based attention signals for this round.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.tertiary)
-            } else {
-                ForEach(signals) { signal in
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: signal.level.symbol)
-                            .foregroundStyle(signal.level.color)
-                            .frame(width: 16)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(signal.title)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.ink)
-                            Text(signal.detail)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+            ForEach(signals) { signal in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: signal.level.symbol)
+                        .foregroundStyle(signal.level.color)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(signal.title)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.ink)
+                        Text(signal.detail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(9)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(signal.level.softColor))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
                 }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 7).fill(signal.level.softColor))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
             }
         }
     }
 }
 
-private extension AttentionLevel {
+extension AttentionLevel {
     var symbol: String {
         switch self {
         case .info: "info.circle.fill"
         case .caution: "exclamationmark.triangle.fill"
-        case .high: "octagon exclamationmark.fill"
+        case .high: "exclamationmark.octagon.fill"
         }
     }
 
@@ -222,13 +221,20 @@ private struct RoundSection: View {
                 if review.rounds.count > 1 { roundPicker }
             }
             if let digest = round.info.snapshotDigest {
-                let current = round.currentSnapshotDigest
-                let matches = current == digest
-                Label("Captured \(String(digest.prefix(12))) · Current \(String(current?.prefix(12) ?? "unavailable"))",
-                      systemImage: matches ? "checkmark.circle" : "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(matches ? Theme.tertiary : Theme.amber)
-                    .help(matches ? "The working tree matches this round's captured snapshot." : "The working tree differs from this round's captured snapshot; its approval is stale.")
+                let short = String(digest.prefix(12))
+                if let current = round.currentSnapshotDigest {
+                    let matches = current == digest
+                    Label(matches ? "Snapshot \(short) · matches working tree" : "Snapshot \(short) · working tree changed",
+                          systemImage: matches ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(matches ? Theme.tertiary : Theme.amber)
+                        .help(matches ? "The working tree matches this round's captured snapshot." : "The working tree differs from this round's captured snapshot; submit a new round before approving.")
+                } else {
+                    Label("Snapshot \(short)", systemImage: "number")
+                        .font(.caption)
+                        .foregroundStyle(Theme.tertiary)
+                        .help("Captured snapshot digest for this round.")
+                }
             }
             if let summary = round.info.summary {
                 Text(summary)
@@ -314,45 +320,39 @@ private struct EvidenceSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Eyebrow(text: "Checks", trailing: "\(evidence.count)")
-            if evidence.isEmpty {
-                Text("No check evidence was reported for this round.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.tertiary)
-            } else {
-                ForEach(evidence) { item in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 7) {
-                            Image(systemName: item.verified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(item.verified ? Theme.green : Theme.amber)
-                            Text(item.check)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.ink)
-                            Spacer()
-                            Text(item.verified ? "Verified" : "Agent reported · unverified")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(item.verified ? Theme.green : Theme.amber)
-                        }
-                        HStack(spacing: 8) {
-                            Text("\(item.provider) · \(item.result)")
-                            Text(item.provenanceLabel)
-                            if let run = item.runId { Text("run \(run)") }
-                            Text("captured \(String(item.digest.prefix(12)))")
-                            if item.stale { Text("stale").foregroundStyle(Theme.amber) }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.secondary)
-                        .textSelection(.enabled)
-                        HStack(spacing: 8) {
-                            Text("started \(date(item.startedAt))")
-                            Text("finished \(date(item.finishedAt))")
-                        }
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.tertiary)
+            ForEach(evidence) { item in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        Image(systemName: item.verified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(item.verified ? Theme.green : Theme.amber)
+                        Text(item.check)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.ink)
+                        Spacer()
+                        Text(item.verified ? "Verified" : "Agent reported · unverified")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(item.verified ? Theme.green : Theme.amber)
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Theme.raised))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
+                    HStack(spacing: 8) {
+                        Text("\(item.provider) · \(item.result)")
+                        Text(item.provenanceLabel)
+                        if let run = item.runId { Text("run \(run)") }
+                        Text("captured \(String(item.digest.prefix(12)))")
+                        if item.stale { Text("stale").foregroundStyle(Theme.amber) }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondary)
+                    .textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        Text("started \(date(item.startedAt))")
+                        Text("finished \(date(item.finishedAt))")
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.tertiary)
                 }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.raised))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
             }
         }
     }

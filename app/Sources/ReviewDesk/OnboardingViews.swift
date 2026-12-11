@@ -138,39 +138,57 @@ struct ProjectSetupView: View {
                                     }
                                 }.toggleStyle(.switch).tint(Theme.accent)
                             }
+                            Divider()
+                            Toggle(isOn: $setup.includeMCP) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Configure MCP server")
+                                        .font(.system(size: 14, weight: .medium))
+                                    Text("Adds the Review Desk MCP server to this project's .mcp.json (Claude Code) and your Codex config, scoped to this repository.")
+                                        .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.toggleStyle(.switch).tint(Theme.accent)
                         }.padding(22).background(card)
                         if let plan = setup.plan {
                             VStack(alignment: .leading, spacing: 14) {
                                 Eyebrow(text: "3 · Review the setup changes")
                                 Label("Bundled CLI ready · \(setup.cliVersion ?? "")", systemImage: "checkmark.circle.fill")
                                     .font(.system(size: 12)).foregroundStyle(Theme.green)
-                                Text(plan.requireApproval
-                                     ? "Only these files will change: the project's instructions and MCP configuration, plus your Claude Code user settings. Existing instructions and settings are kept. Agent permissions stay as they are."
-                                     : "Only these instruction files and agent MCP configuration will change. Existing instructions and settings are kept. Agent permissions stay as they are.")
+                                Text(Self.previewSummary(for: plan))
                                     .font(.system(size: 13)).foregroundStyle(Theme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                                 ForEach(plan.steps) { file in
                                     DisclosureGroup {
                                         ScrollView([.horizontal, .vertical]) {
                                             VStack(alignment: .leading, spacing: 12) {
-                                                if let before = file.before, file.after != nil {
-                                                    Text("CURRENT").font(Theme.codeSmall).foregroundStyle(Theme.secondary)
-                                                    Text(before).font(Theme.code).textSelection(.enabled)
+                                                if file.action == "removed" {
+                                                    Text("WILL REMOVE").font(Theme.codeSmall).foregroundStyle(Theme.red)
+                                                    Text(file.before ?? "").font(Theme.code).textSelection(.enabled)
+                                                } else {
+                                                    if let before = file.before, file.after != nil {
+                                                        Text("CURRENT").font(Theme.codeSmall).foregroundStyle(Theme.secondary)
+                                                        Text(before).font(Theme.code).textSelection(.enabled)
+                                                    }
+                                                    Text(file.action == "unchanged" ? "UNCHANGED" : "AFTER SETUP").font(Theme.codeSmall).foregroundStyle(Theme.accent)
+                                                    Text(file.after ?? file.before ?? "").font(Theme.code).textSelection(.enabled)
                                                 }
-                                                Text(file.after == nil ? "UNCHANGED" : "AFTER SETUP").font(Theme.codeSmall).foregroundStyle(Theme.accent)
-                                                Text(file.after ?? file.before ?? "").font(Theme.code).textSelection(.enabled)
                                             }.padding(12)
                                         }.frame(height: 190).background(Theme.paper)
                                     } label: {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            HStack { Text(URL(fileURLWithPath: file.path).lastPathComponent).fontWeight(.medium); Spacer(); Text(file.after == nil ? "Up to date" : file.before == nil ? "Will create" : "Will update").foregroundStyle(Theme.accent) }
+                                            HStack {
+                                                Text(URL(fileURLWithPath: file.path).lastPathComponent).fontWeight(.medium)
+                                                Spacer()
+                                                Text(Self.stepActionLabel(for: file))
+                                                    .foregroundStyle(file.action == "removed" ? Theme.red : Theme.accent)
+                                            }
                                             Text(file.path).font(.system(size: 11)).foregroundStyle(Theme.secondary).textSelection(.enabled)
                                             Text(file.detail).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                                         }.font(.system(size: 13))
                                     }
                                     Divider()
                                 }
-                                Button(plan.steps.allSatisfy { $0.after == nil } ? "Use this setup" : "Apply setup changes") {
+                                Button(plan.steps.allSatisfy { $0.action == "unchanged" } ? "Use this setup" : "Apply setup changes") {
                                     model.refreshList()
                                     guard model.loaded else { return }
                                     setup.apply(existingReviews: model.reviews)
@@ -190,6 +208,27 @@ struct ProjectSetupView: View {
             .onChange(of: model.reviews) { _, reviews in setup.observe(reviews) }
     }
 
+    static func previewSummary(for plan: SetupPlan) -> String {
+        switch (plan.mcp, plan.requireApproval) {
+        case (true, true):
+            "Only these files will change: the project's instructions and MCP configuration, plus your Claude Code user settings. Existing instructions and settings are kept. Agent permissions stay as they are."
+        case (true, false):
+            "Only these instruction files and agent MCP configuration will change. Existing instructions and settings are kept. Agent permissions stay as they are."
+        case (false, true):
+            "Only these files will change: the project's instructions and your Claude Code user settings. Existing instructions and settings are kept. Agent permissions stay as they are."
+        case (false, false):
+            "Only these instruction files will change. Existing instructions are kept. Agent permissions stay as they are."
+        }
+    }
+
+    static func stepActionLabel(for file: SetupFile) -> String {
+        switch file.action {
+        case "removed": "Will remove"
+        case "unchanged": "Up to date"
+        default: file.before == nil ? "Will create" : "Will update"
+        }
+    }
+
     private var card: some View {
         RoundedRectangle(cornerRadius: 10).fill(Theme.raised)
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.rule))
@@ -199,6 +238,9 @@ struct ProjectSetupView: View {
         VStack(alignment: .leading, spacing: 20) {
             Label("CLI verified", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
             Label("Instructions installed in \(setup.project?.lastPathComponent ?? "your project")", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
+            if setup.plan?.mcp == true {
+                Label("MCP server configured for this repository", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
+            }
             if setup.plan?.requireApproval == true {
                 Label("Claude Code waits for your approval before finishing", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.green)
             }

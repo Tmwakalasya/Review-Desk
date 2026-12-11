@@ -100,7 +100,7 @@ struct Round: Codable, Hashable {
     let attention: [AttentionSignal]
 }
 
-enum AttentionLevel: String, Codable, Hashable {
+enum AttentionLevel: String, CaseIterable, Codable, Hashable {
     case info, caution, high
 }
 
@@ -151,6 +151,7 @@ struct Interdiff: Codable, Hashable {
     let files: [InterdiffFile]
 }
 
+struct StoreRevision: Decodable { let revision: String }
 struct CommentAdded: Decodable { let id: Int64 }
 struct VerdictRecorded: Decodable { let round: Int64 }
 struct Nothing: Decodable {}
