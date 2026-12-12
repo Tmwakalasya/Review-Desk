@@ -200,12 +200,26 @@ finish times, provenance, and optional run ID. Agent-reported evidence is always
 shown as unverified; evidence from an earlier round is shown as stale after a
 resubmission. The Mac app and `review-desk show` display these records.
 
+### Optional dependency checks
+
+For a manifest or lockfile change, open **Evidence** in the Mac app or run
+`review-desk evidence show ID`. Deadcheck runs as a separate Go executable.
+Network access is off by default. Choosing **Allow once and scan** or running
+`review-desk evidence run ID --allow-network` permits registry and OSV lookups
+that can disclose private package names and versions, including the base revision.
+A project can forbid lookups. Only explicit project rules make incomplete
+coverage or new critical advisories block human approval in Review Desk.
+Agent-reported checks cannot satisfy these rules.
+
+See [setup, privacy controls, limits and screenshots](docs/deadcheck/implementation.md)
+and the [example project rules](docs/deadcheck/project-policy.example.toml).
+
 **Upgrading from earlier versions:** the first database open upgrades it to
-schema v6 to record session ownership, snapshot digests, check evidence, local
-opt-in metrics, and multi-line comment ranges. Review Desk keeps a versioned
+schema v7 to record session ownership, snapshot digests, check evidence, local
+opt-in metrics, multi-line comment ranges and dependency evidence. Review Desk keeps a versioned
 backup alongside the database before upgrading; existing reviews, rounds,
 comments, and captured files are preserved. Older app/CLI versions cannot open
-a v6 database, so update both together. Project setup uses the CLI bundled
+a v7 database, so update both together. Project setup uses the CLI bundled
 inside the app.
 
 Run `make check` for Rust checks and `make check-app` for native onboarding tests.

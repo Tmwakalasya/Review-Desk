@@ -60,6 +60,18 @@ enum Request {
         provenance: Option<EvidenceProvenance>,
         run_id: Option<String>,
     },
+    DependencyEvidence {
+        id: i64,
+        round: Option<i64>,
+        #[serde(default)]
+        allow_network: bool,
+    },
+    RunEvidence {
+        id: i64,
+        round: Option<i64>,
+        #[serde(default)]
+        allow_network: bool,
+    },
     Interdiff {
         id: i64,
         number: i64,
@@ -184,6 +196,20 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
                 },
             )?;
             json!({"evidence_id": id, "verified": false})
+        }
+        Request::DependencyEvidence {
+            id,
+            round,
+            allow_network,
+        } => serde_json::to_value(store.round_evidence(id, round, allow_network)?)?,
+        Request::RunEvidence {
+            id,
+            round,
+            allow_network,
+        } => {
+            let number = store.round_stored(id, round)?.info.number;
+            store.run_evidence(id, number, allow_network)?;
+            serde_json::to_value(store.round_evidence(id, Some(number), allow_network)?)?
         }
         Request::Interdiff { id, number } => {
             if number <= 1 {

@@ -22,18 +22,20 @@ enum DiffLayout: String, CaseIterable {
 
 @Observable @MainActor
 final class AppearanceSettings {
-    enum Tab { case appearance, notifications }
+    enum Tab { case appearance, notifications, evidence }
     private let defaults: UserDefaults
     var tab: Tab = .appearance
     var theme: DeskAppearance { didSet { defaults.set(theme.rawValue, forKey: "deskAppearance") } }
     var syntaxHighlighting: Bool { didSet { defaults.set(syntaxHighlighting, forKey: "syntaxHighlighting") } }
     var diffLayout: DiffLayout { didSet { defaults.set(diffLayout.rawValue, forKey: "diffLayout") } }
+    var deadcheckAllowNetwork: Bool { didSet { defaults.set(deadcheckAllowNetwork, forKey: "deadcheckAllowNetwork") } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         theme = DeskAppearance(rawValue: defaults.string(forKey: "deskAppearance") ?? "") ?? .system
         syntaxHighlighting = defaults.object(forKey: "syntaxHighlighting") as? Bool ?? true
         diffLayout = DiffLayout(rawValue: defaults.string(forKey: "diffLayout") ?? "") ?? .unified
+        deadcheckAllowNetwork = defaults.object(forKey: "deadcheckAllowNetwork") as? Bool ?? false
     }
 
     func colorScheme(snapshotAppearance: String?) -> ColorScheme? {
@@ -57,6 +59,9 @@ struct DeskSettingsView: View {
             NotificationSettingsView()
                 .tabItem { Label("Notifications", systemImage: "bell") }
                 .tag(AppearanceSettings.Tab.notifications)
+            EvidenceSettingsView()
+                .tabItem { Label("Evidence", systemImage: "shield.lefthalf.filled") }
+                .tag(AppearanceSettings.Tab.evidence)
         }
         .padding(16)
         .frame(width: 560, height: 510)
@@ -109,6 +114,28 @@ struct AppearanceSettingsView: View {
         }
         .padding(20)
         .background(Theme.paper)
+    }
+}
+
+struct EvidenceSettingsView: View {
+    @Environment(AppearanceSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                Toggle("Allow Deadcheck lookups for all projects", isOn: $settings.deadcheckAllowNetwork)
+                Text("Off by default. Deadcheck can send names and versions of direct dependencies, including private and development packages, to npm, PyPI, the Go proxy and OSV. Policy comparisons can include base versions. Use Allow once in Evidence for a single scan.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } header: { Text("Dependency intelligence") }
+            Section {
+                Text("Repositories can enforce offline-only mode by setting allow_network = false under [providers.deadcheck] in .review-desk.toml. Repository offline rules always override this preference.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } header: { Text("Repository policy ceiling") }
+        }
+        .formStyle(.grouped)
+        .tint(Theme.accent)
+        .frame(width: 510, height: 430)
     }
 }
 

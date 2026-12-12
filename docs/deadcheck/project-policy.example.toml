@@ -1,0 +1,9 @@
+# Opt in by adding the desired rules to .review-desk.toml in a project root.
+# The project cannot grant network access. Leave the following lines commented
+# to allow a reviewer to consent once, or uncomment both to forbid all lookups.
+# [providers.deadcheck]
+# allow_network = false
+
+[review_policy]
+require_complete_coverage = true
+block_new_critical_vulnerabilities = true

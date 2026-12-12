@@ -33,6 +33,9 @@ ditto "$root/build/Review Desk.app" "$app"
 notarized=no
 if [ -n "$identity" ]; then
     # Inside out: the nested tool first, then the bundle that seals it.
+    if [ -f "$app/Contents/MacOS/deadcheck" ]; then
+        codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/deadcheck"
+    fi
     for target in "$app/Contents/MacOS/review-desk" "$app"; do
         codesign --force --options runtime --timestamp --sign "$identity" "$target"
     done

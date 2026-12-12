@@ -102,6 +102,26 @@ struct ReviewRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if review.evidenceCritical > 0 {
+                        Text("\(review.evidenceCritical) crit")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.red)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.redSoft))
+                    } else if review.evidenceWarning > 0 {
+                        Text("\(review.evidenceWarning) warn")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.amber)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.amberSoft))
+                    } else if review.evidenceIncomplete {
+                        Image(systemName: "shield.slash")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.tertiary)
+                            .help("Evidence scan incomplete or offline")
+                    }
                     if review.addedLines > 0 || review.removedLines > 0 {
                         Spacer(minLength: 4)
                         HStack(spacing: 4) {

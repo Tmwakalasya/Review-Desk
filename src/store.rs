@@ -1,5 +1,6 @@
 //! Reviews, rounds, files and comments in one SQLite file. The CLI, agents and
 //! the Mac app all read and write the same database.
+mod dependency;
 use crate::Result;
 use crate::snapshot::{self, Change, FileChange, Snapshot};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -69,6 +70,8 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX metrics_events_by_time ON metrics_events(occurred_at);",
     // 6: multi-line range comments (optional inclusive end line on the same side).
     "ALTER TABLE comments ADD COLUMN end_line INTEGER;",
+    // 7: local provider runs, immutable scanner inputs and approval receipts.
+    include_str!("evidence/migration.sql"),
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -380,6 +383,9 @@ pub struct ReviewSummary {
     pub viewed_files: i64,
     pub added_lines: i64,
     pub removed_lines: i64,
+    pub evidence_critical: i64,
+    pub evidence_warning: i64,
+    pub evidence_incomplete: bool,
     pub updated_at: i64,
 }
 
@@ -393,6 +399,8 @@ pub struct ReviewExport {
     pub exported_at: i64,
     pub review: Review,
     pub rounds: Vec<Round>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub provider_evidence: Vec<crate::evidence::ProviderHistory>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -508,6 +516,9 @@ impl Store {
                 return Err(too_new(path, version, current).into());
             }
             if version < current {
+                if version < 7 && has_table(&tx, "evidence_runs")? {
+                    return Err("This database uses an incompatible experimental Deadcheck schema. Preserve it and select a separate REVIEW_DESK_DB for this build.".into());
+                }
                 if version == 0 {
                     tx.execute_batch(SCHEMA)?;
                 }
@@ -533,6 +544,7 @@ impl Store {
 
     /// Create a review whose first round is `snapshot`. Returns the review ID.
     pub fn create_review(&mut self, new: &NewReview, snapshot: &Snapshot) -> Result<i64> {
+        let inputs = dependency::capture(&self.conn, snapshot)?;
         let now = now()?;
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -549,6 +561,7 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         insert_round(&tx, id, 1, new.summary, new.session, snapshot, now)?;
+        dependency::bind(&tx, id, 1, inputs)?;
         crate::metrics::record_activation(&tx, now)?;
         crate::metrics::record_event(&tx, crate::metrics::Event::ReviewStarted, now)?;
         tx.commit()?;
@@ -577,6 +590,7 @@ impl Store {
         session: Option<&str>,
         snapshot: &Snapshot,
     ) -> Result<i64> {
+        let inputs = dependency::capture(&self.conn, snapshot)?;
         let now = now()?;
         let tx = self
             .conn
@@ -617,6 +631,7 @@ impl Store {
         }
         let number = latest.number + 1;
         insert_round(&tx, review_id, number, summary, session, snapshot, now)?;
+        dependency::bind(&tx, review_id, number, inputs)?;
         crate::metrics::record_event(&tx, crate::metrics::Event::RoundSubmitted, now)?;
         touch(&tx, review_id, now)?;
         tx.commit()?;
@@ -627,7 +642,7 @@ impl Store {
         load_review(&self.conn, id)
     }
 
-    /// Export all stored data belonging to one review. This is a read-only
+    /// Export review history without private scanner staging inputs. This is a read-only
     /// operation and never changes approval, verdict, or audit state.
     pub fn export_review(&self, id: i64) -> Result<ReviewExport> {
         let review = self.review(id)?;
@@ -640,6 +655,7 @@ impl Store {
             format: "review-desk.review-export",
             version: 1,
             exported_at: now()?,
+            provider_evidence: dependency::history(&self.conn, &rounds)?,
             review,
             rounds,
         })
@@ -743,7 +759,7 @@ impl Store {
                     latest.verdict,
                     f.id,
                     f.viewed,
-                    f.patch
+                    f.patch,latest.id
              FROM reviews r
              JOIN rounds latest ON latest.review_id = r.id
               AND latest.number = (SELECT MAX(number) FROM rounds y WHERE y.review_id = r.id)
@@ -752,6 +768,7 @@ impl Store {
              ORDER BY r.updated_at DESC, r.id DESC, f.position ASC",
         )?;
         let mut rows = statement.query([include_done])?;
+        let has_runs = has_table(&self.conn, "evidence_runs")?;
         let mut reviews: Vec<ReviewSummary> = Vec::new();
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -765,7 +782,15 @@ impl Store {
                 let verdict: Option<String> = row.get(7)?;
                 let parsed_verdict = Verdict::parse(verdict)?;
                 let status = Status::derive(closed_at, parsed_verdict);
+                let (evidence_critical, evidence_warning, evidence_incomplete) = if has_runs {
+                    dependency::summary(&self.conn, row.get(11)?)?
+                } else {
+                    (0, 0, false)
+                };
                 reviews.push(ReviewSummary {
+                    evidence_critical,
+                    evidence_warning,
+                    evidence_incomplete,
                     id,
                     title,
                     repo_root,
@@ -803,7 +828,9 @@ impl Store {
         let data_version: i64 = self
             .conn
             .query_row("PRAGMA data_version", [], |row| row.get(0))?;
-        let evidence_sql = if has_table(&self.conn, "evidence")? {
+        let evidence_sql = if has_table(&self.conn, "evidence_snapshots")? {
+            "(SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) FROM evidence) || ':' || (SELECT COALESCE(SUM(generation+finished),0) FROM evidence_snapshots)"
+        } else if has_table(&self.conn, "evidence")? {
             "(SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) FROM evidence)"
         } else {
             "'0:0'"
@@ -1045,7 +1072,17 @@ impl Store {
             let pre_review = load_review(&self.conn, review_id)?;
             let pre_round = round_on_screen(&pre_review, round)?;
             undecided(review_id, pre_round)?;
-            let current = current_snapshot_digest(&pre_review.repo_root, &pre_round.base)?;
+            let path = Path::new(&pre_review.repo_root);
+            let current = if path.exists() {
+                let live = snapshot::capture(path, &pre_round.base)?;
+                let digest = live.digest()?;
+                if pre_round.snapshot_digest.as_ref() == Some(&digest) {
+                    dependency::check_live_inputs(&self.conn, pre_round.id, &live)?;
+                }
+                Some(digest)
+            } else {
+                None
+            };
             if let (Some(expected), Some(current)) =
                 (pre_round.snapshot_digest.as_deref(), current.as_deref())
                 && expected != current
@@ -1079,6 +1116,19 @@ impl Store {
                 round.number
             )
             .into());
+        }
+        if verdict == Verdict::Approved && has_table(&tx, "evidence_snapshots")? {
+            let gate = dependency::evidence_view(&tx, &review, round, false)?.approval;
+            if gate.blocked {
+                return Err(format!("Approval blocked: {}", gate.message).into());
+            }
+            if let Some(run_id) = gate.run_id {
+                tx.execute(
+                    "INSERT INTO approval_receipts(round_id, run_id, snapshot_digest, rules_json, approved_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![round.id,run_id,round.snapshot_digest,serde_json::to_string(&gate.rules)?,now],
+                )?;
+            }
         }
         let note = note.map(str::trim).filter(|note| !note.is_empty());
         if let Some(note) = note {
@@ -1253,13 +1303,22 @@ fn counts(conn: &Connection, id: Option<i64>) -> Result<Counts> {
         ),
         id,
     )?;
-    let evidence_count = count_dependent(
+    let mut evidence_count = count_dependent(
         conn,
         &format!(
             "SELECT COUNT(*) FROM evidence WHERE round_id IN (SELECT id FROM rounds{where_review})"
         ),
         id,
     )?;
+    if has_table(conn, "evidence_runs")? {
+        evidence_count += count_dependent(
+            conn,
+            &format!(
+                "SELECT COUNT(*) FROM evidence_runs WHERE round_id IN (SELECT id FROM rounds{where_review})"
+            ),
+            id,
+        )?;
+    }
     Ok(Counts {
         reviews: review_count,
         rounds: round_count,

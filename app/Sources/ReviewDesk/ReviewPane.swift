@@ -6,31 +6,57 @@ struct ReviewPane: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         Group {
             if let review = model.review, let round = model.round {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            ReviewHeader(review: review)
-                            if review.request != nil || !review.lookFor.isEmpty {
-                                RequestSection(review: review)
+                // Size the scrollable area from the actual column. Long gate messages
+                // must not push decision controls below the window's bottom edge.
+                GeometryReader { geometry in
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 20) {
+                                ReviewHeader(review: review)
+                                if model.hasEvidenceContext {
+                                    Picker("Context", selection: $model.activeContextTab) {
+                                        ForEach(ReviewContextTab.allCases, id: \.self) { tab in
+                                            Text(tabLabel(tab)).tag(tab)
+                                        }
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                }
+                                if model.activeContextTab == .evidence, let bundle = model.evidenceBundle {
+                                    EvidenceContextView(bundle: bundle)
+                                } else {
+                                    if let bundle = model.evidenceBundle, model.hasEvidenceContext {
+                                        EvidenceSummaryBanner(bundle: bundle)
+                                    }
+                                    if review.request != nil || !review.lookFor.isEmpty {
+                                        RequestSection(review: review)
+                                    }
+                                    RoundSection(review: review, round: round)
+                                    FilesSection(round: round)
+                                    if !round.evidence.isEmpty {
+                                        EvidenceSection(evidence: round.evidence)
+                                    }
+                                    let notableSignals = round.attention.filter { $0.level != .info }
+                                    if !notableSignals.isEmpty {
+                                        AttentionSection(signals: notableSignals)
+                                    }
+                                }
                             }
-                            RoundSection(review: review, round: round)
-                            FilesSection(round: round)
-                            if !round.evidence.isEmpty {
-                                EvidenceSection(evidence: round.evidence)
-                            }
-                            let notableSignals = round.attention.filter { $0.level != .info }
-                            if !notableSignals.isEmpty {
-                                AttentionSection(signals: notableSignals)
-                            }
+                            .padding(.horizontal, 18)
+                            .padding(.top, 16)
+                            .padding(.bottom, 24)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 16)
-                        .padding(.bottom, 24)
+                        .frame(minHeight: 0, maxHeight: .infinity)
+                        Divider()
+                        DecisionBar(review: review, round: round)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
                     }
-                    Divider()
-                    DecisionBar(review: review, round: round)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
                 }
             } else {
                 Placeholder(
@@ -39,6 +65,12 @@ struct ReviewPane: View {
             }
         }
         .background(Theme.paper)
+    }
+
+    private func tabLabel(_ tab: ReviewContextTab) -> String {
+        guard tab == .evidence, let bundle = model.evidenceBundle else { return tab.label }
+        let findings = bundle.runs.flatMap(\.findings).count
+        return findings > 0 ? "Evidence (\(findings))" : tab.label
     }
 }
 
@@ -478,6 +510,28 @@ private struct DecisionBar: View {
             }
             .lineLimit(1)
             if model.canDecide {
+                if let gate = model.evidenceBundle?.approval, gate.enforced {
+                    Button {
+                        if model.hasEvidenceContext { model.activeContextTab = .evidence }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(gate.blocked ? "Approval blocked" : "Approval policy passed",
+                                  systemImage: gate.blocked ? "lock.fill" : "checkmark.shield")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(gate.blocked ? Theme.red : Theme.green)
+                            Text(gate.message)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.ink)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(gate.blocked ? Theme.redSoft : Theme.greenSoft))
+                    }
+                    .buttonStyle(.plain)
+                    .help(gate.message)
+                }
                 HStack(spacing: 8) {
                     Button { model.decide(.changesRequested) } label: {
                         Text("Request changes").frame(maxWidth: .infinity)
@@ -490,7 +544,7 @@ private struct DecisionBar: View {
                     }
                     .buttonStyle(.primary)
                     .disabled(!model.canApprove)
-                    .help(model.canApprove ? "Accept this round (⇧⌘A)" : "In the tutorial, request a fix before approving")
+                    .help(model.canApprove ? "Accept this round (⇧⌘A)" : (model.isTutorial ? "In the tutorial, request a fix before approving" : model.evidenceBundle?.approval.message ?? "Waiting for evidence"))
                 }
                 .lineLimit(1)
             }
@@ -519,10 +573,334 @@ private struct DecisionBar: View {
     private var detail: String {
         if !model.isLatestRound { return "Decisions apply to the latest round." }
         switch review.status {
-        case .needsReview: return round.comments.isEmpty ? "Comment on lines, or approve as is." : "Request changes sends them to the agent."
+        case .needsReview:
+            if model.evidenceBundle?.approval.blocked == true {
+                return round.comments.isEmpty ? "Add a comment to request a fix." : "Request changes sends comments to the agent."
+            }
+            return round.comments.isEmpty ? "Comment on lines, or approve as is." : "Request changes sends them to the agent."
         case .changesRequested: return "Waiting for round \(round.info.number + 1)."
         case .approved: return "The agent can finish up."
         case .closed: return "No further rounds."
+        }
+    }
+}
+
+private struct EvidenceSummaryBanner: View {
+    @Environment(AppModel.self) private var model
+    let bundle: RoundEvidenceBundle
+
+    var body: some View {
+        let findings = bundle.runs.flatMap(\.findings)
+        let critical = findings.filter { $0.severity == .critical }.count
+        let warning = findings.filter { $0.severity == .warning }.count
+        let incomplete = bundle.runs.contains { $0.status != .completed } || bundle.runs.isEmpty
+
+        Button {
+            model.activeContextTab = .evidence
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: critical > 0 ? "exclamationmark.shield.fill" : warning > 0 ? "exclamationmark.triangle.fill" : "shield.lefthalf.filled")
+                    .font(.system(size: 13))
+                    .foregroundStyle(critical > 0 ? Theme.red : warning > 0 ? Theme.amber : Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headline(critical: critical, warning: warning, total: findings.count, incomplete: incomplete))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                    Text(subline)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(critical > 0 ? Theme.redSoft : warning > 0 ? Theme.amberSoft : Theme.raised))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func headline(critical: Int, warning: Int, total: Int, incomplete: Bool) -> String {
+        if !bundle.snapshotVerified { return "Unverified snapshot · resubmit to scan" }
+        if bundle.pending { return "Scan pending · previous results may be stale" }
+        if critical > 0 { return "\(critical) critical dependency \(critical == 1 ? "finding" : "findings")" }
+        if warning > 0 { return "\(warning) dependency \(warning == 1 ? "warning" : "warnings")" }
+        if total > 0 { return "\(total) informational \(total == 1 ? "note" : "notes")" }
+        if incomplete { return "Dependency manifests changed · scan incomplete" }
+        return "Dependency checks passed"
+    }
+
+    private var subline: String {
+        if let first = bundle.runs.first {
+            switch first.status {
+            case .skippedOfflinePolicy: return "Skipped: offline policy active"
+            case .unavailable: return "Deadcheck binary not found"
+            case .failed, .timedOut: return "Scan did not complete"
+            case .partial: return "Partial coverage · view Evidence tab"
+            case .completed: return "View coverage & findings in Evidence"
+            }
+        }
+        return "Open Evidence tab to run dependency checks"
+    }
+}
+
+private struct EvidenceContextView: View {
+    @Environment(AppModel.self) private var model
+    let bundle: RoundEvidenceBundle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Eyebrow(text: "Snapshot binding")
+                    Text(bundle.snapshotDigest.map { shortID($0.replacingOccurrences(of: "sha256:", with: "")) } ?? "Legacy round (no digest)")
+                        .font(Theme.codeSmall)
+                        .foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                Button {
+                    model.runEvidence()
+                } label: {
+                    if model.isRunningEvidence {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Scanning…")
+                        }
+                    } else {
+                        Label("Re-run checks", systemImage: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.secondary)
+                .disabled(model.isRunningEvidence || !bundle.snapshotVerified)
+            }
+
+            if !bundle.snapshotVerified {
+                Text("This round lacks verified scan inputs. Submit a new round. Earlier findings are for reference only.")
+                    .font(.callout).foregroundStyle(Theme.amber)
+            } else if bundle.pending {
+                Text("Scan pending. Earlier results are historical. Retry if the scan was interrupted.")
+                    .font(.callout).foregroundStyle(Theme.amber)
+            }
+
+            if bundle.snapshotVerified && !bundle.networkDecision.allowed {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(
+                        bundle.networkDecision.enforcedOfflineByRepo
+                            ? "Offline-only enforced by .review-desk.toml"
+                            : "Network lookups disabled",
+                        systemImage: "wifi.slash"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.amber)
+                    Text(bundle.networkDecision.reason)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !bundle.networkDecision.enforcedOfflineByRepo {
+                        Text("Deadcheck sends package names and versions, including private and development packages, to public registries and OSV. Policy comparisons can include base versions.")
+                            .font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Allow once and scan") {
+                            model.runEvidence(allowNetworkOverride: true)
+                        }
+                        .buttonStyle(.primary)
+                        .disabled(model.isRunningEvidence)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.amberSoft))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule))
+            }
+
+            if bundle.runs.isEmpty {
+                Text("No evidence runs recorded for this round yet.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.tertiary)
+            }
+
+            ForEach(bundle.runs) { run in
+                ProviderRunCard(run: run)
+            }
+
+            let allFindings = bundle.runs.flatMap(\.findings)
+            if !allFindings.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Eyebrow(text: "Findings", trailing: "\(allFindings.count)")
+                    ForEach(allFindings) { finding in
+                        FindingCard(finding: finding)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ProviderRunCard: View {
+    let run: EvidenceRunRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(run.providerId)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                if let version = run.providerVersion {
+                    Text(version)
+                        .font(Theme.codeSmall)
+                        .foregroundStyle(Theme.tertiary)
+                }
+                Spacer()
+                Text(statusLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(statusColor.0)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(statusColor.1))
+            }
+            HStack(spacing: 10) {
+                Label(run.networkUsed ? "Package metadata lookup" : "Offline", systemImage: run.networkUsed ? "network" : "lock.shield")
+                if let ms = run.durationMs {
+                    Text("· \(ms) ms").monospacedDigit()
+                }
+                Text(run.digestMatches ? "· Snapshot verified" : "· Snapshot mismatch")
+                    .foregroundStyle(run.digestMatches ? Theme.green : Theme.amber)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.secondary)
+
+            ForEach(Array(run.warnings.prefix(5).enumerated()), id: \.offset) { _, warning in
+                Text(warning).font(.system(size: 11.5)).foregroundStyle(Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !run.coverage.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(run.coverage) { cov in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: coverageIcon(cov.status))
+                                .font(.system(size: 10))
+                                .foregroundStyle(coverageColor(cov.status))
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(cov.scope).font(Theme.codeSmall).foregroundStyle(Theme.ink)
+                                    Text("[\(cov.checkType)]").font(.system(size: 10.5)).foregroundStyle(Theme.tertiary)
+                                    Spacer()
+                                    Text(cov.status.rawValue)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(coverageColor(cov.status))
+                                }
+                                if let reason = cov.reason {
+                                    Text(reason)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Theme.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule))
+    }
+
+    private var statusLabel: String {
+        switch run.status {
+        case .completed: "Completed"
+        case .partial: "Partial"
+        case .failed: "Failed"
+        case .timedOut: "Timed out"
+        case .unavailable: "Unavailable"
+        case .skippedOfflinePolicy: "Skipped (offline)"
+        }
+    }
+
+    private var statusColor: (Color, Color) {
+        switch run.status {
+        case .completed: (Theme.green, Theme.greenSoft)
+        case .partial, .skippedOfflinePolicy: (Theme.amber, Theme.amberSoft)
+        case .failed, .timedOut, .unavailable: (Theme.red, Theme.redSoft)
+        }
+    }
+
+    private func coverageIcon(_ status: CoverageStatus) -> String {
+        switch status {
+        case .complete: "checkmark.circle.fill"
+        case .partial, .skipped: "exclamationmark.circle"
+        case .unsupported: "minus.circle"
+        case .failed: "xmark.circle.fill"
+        }
+    }
+
+    private func coverageColor(_ status: CoverageStatus) -> Color {
+        switch status {
+        case .complete: Theme.green
+        case .partial, .skipped: Theme.amber
+        case .unsupported: Theme.tertiary
+        case .failed: Theme.red
+        }
+    }
+}
+
+private struct FindingCard: View {
+    @Environment(AppModel.self) private var model
+    let finding: EvidenceFinding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(finding.severity.rawValue.uppercased())
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(severityColors.0)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(severityColors.1))
+                Text(finding.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let description = finding.description {
+                Text(description)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if let file = finding.filePath {
+                    Button {
+                        model.selectFile(file)
+                    } label: {
+                        Text(finding.line.map { "\(file):\($0)" } ?? file)
+                            .font(Theme.codeSmall)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let fixed = finding.suggestedVersion {
+                    Text("Fix: \(fixed)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.green)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule))
+    }
+
+    private var severityColors: (Color, Color) {
+        switch finding.severity {
+        case .critical: (Theme.red, Theme.redSoft)
+        case .warning: (Theme.amber, Theme.amberSoft)
+        case .info: (Theme.secondary, Theme.rule)
         }
     }
 }

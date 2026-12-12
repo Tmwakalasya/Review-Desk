@@ -20,6 +20,18 @@ struct Toast: Equatable {
     let message: String
 }
 
+enum ReviewContextTab: String, CaseIterable, Hashable {
+    case overview
+    case evidence
+
+    var label: String {
+        switch self {
+        case .overview: "Overview"
+        case .evidence: "Evidence"
+        }
+    }
+}
+
 /// Everything the detail column needs to draw one file.
 struct FileContext {
     let path: String
@@ -79,6 +91,10 @@ final class AppModel {
     var selectedRound: Int64?
     var selectedFile: String?
     var onlySinceLastRound = false
+    var activeContextTab: ReviewContextTab = .overview
+    var evidenceBundle: RoundEvidenceBundle?
+    var isRunningEvidence = false
+    var userAllowNetwork = false
     var draft: Draft?
     var toast: Toast?
     var loaded = false
@@ -108,9 +124,18 @@ final class AppModel {
         isLatestRound && review?.status != .closed && round?.info.verdict == nil
     }
     var canDecide: Bool { canComment && review?.status == .needsReview }
-    var canApprove: Bool { canDecide && (!isTutorial || (round?.info.number ?? 0) > 1) }
+    var canApprove: Bool {
+        canDecide && evidenceBundle?.roundId == round?.info.id
+            && evidenceBundle?.approval.blocked == false
+            && (!isRunningEvidence || evidenceBundle?.approval.enforced == false)
+            && (!isTutorial || (round?.info.number ?? 0) > 1)
+    }
     var canRequestChanges: Bool { canDecide && !(round?.comments.isEmpty ?? true) }
     var showingInterdiff: Bool { onlySinceLastRound && interdiff != nil }
+    var hasEvidenceContext: Bool {
+        guard let bundle = evidenceBundle else { return false }
+        return bundle.hasManifests || !bundle.runs.isEmpty
+    }
 
     var visiblePaths: [String] {
         if showingInterdiff, let interdiff { return interdiff.files.map(\.path) }
@@ -239,6 +264,8 @@ final class AppModel {
         earlierComments = []
         selectedRound = nil
         selectedFile = nil
+        evidenceBundle = nil
+        activeContextTab = .overview
         draft = nil
         if id != nil { reload(keepPosition: false) }
         else { detailReloadNeeded = false }
@@ -286,9 +313,14 @@ final class AppModel {
         let freshRound: Round = try call(["op": "round", "id": id, "number": number])
         let freshInterdiff: Interdiff? = number > 1 ? try call(["op": "interdiff", "id": id, "number": number]) : nil
         let freshEarlierRound: Round? = number > 1 ? try call(["op": "round", "id": id, "number": number - 1]) : nil
+        let freshEvidence: RoundEvidenceBundle = try call([
+            "op": "dependency_evidence", "id": id, "round": number, "allow_network": userAllowNetwork
+        ])
         // Publish together only after every read succeeds.
         round = freshRound; interdiff = freshInterdiff; earlierRound = freshEarlierRound
         earlierComments = freshEarlierRound?.comments ?? []
+        evidenceBundle = freshEvidence
+        if !hasEvidenceContext { activeContextTab = .overview }
         if interdiff == nil { onlySinceLastRound = false }
         let paths = visiblePaths
         selectedFile = keepFile.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
@@ -523,7 +555,38 @@ final class AppModel {
             refreshList()
             show(verdict == .approved ? "Approved. The agent sees it on its next check." : "Sent to the agent.")
         } catch {
+            reload(keepPosition: true)
             show(error)
+        }
+    }
+
+    func runEvidence(allowNetworkOverride: Bool? = nil) {
+        guard let id = selectedReviewID, let number = round?.info.number, !isRunningEvidence else { return }
+        let allowNetwork = allowNetworkOverride ?? userAllowNetwork
+        let db = database
+        isRunningEvidence = true
+        Task {
+            defer { isRunningEvidence = false }
+            do {
+                let updated: RoundEvidenceBundle = try await Task.detached(priority: .userInitiated) {
+                    try Core.call(
+                        ["op": "run_evidence", "id": id, "round": number, "allow_network": allowNetwork],
+                        database: db
+                    )
+                }.value
+                if selectedReviewID == id, selectedRound == number {
+                    if allowNetworkOverride == true && !userAllowNetwork {
+                        // The grant belongs only to the completed invocation.
+                        evidenceBundle = try call(["op": "dependency_evidence", "id": id, "round": number, "allow_network": false])
+                    } else {
+                        evidenceBundle = updated
+                    }
+                }
+                refreshList()
+            } catch {
+                if selectedReviewID == id { reload(keepPosition: true) }
+                show(error)
+            }
         }
     }
 

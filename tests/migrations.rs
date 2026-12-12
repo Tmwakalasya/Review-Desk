@@ -165,9 +165,9 @@ fn incomplete_backup_prevents_upgrade_instead_of_being_trusted() {
 }
 
 #[test]
-fn v1_and_v5_databases_upgrade_cleanly_to_v6_and_support_range_comments() {
-    assert_eq!(SCHEMA_VERSION, 6);
-    assert_eq!(MIGRATIONS.len(), 5);
+fn v1_and_v5_databases_upgrade_cleanly_to_v7_and_support_range_comments() {
+    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(MIGRATIONS.len(), 6);
 
     let repo = Repository::new();
     repo.write("a.txt", "old 1\nold 2\nold 3\nold 4\n");
@@ -276,15 +276,15 @@ fn v1_and_v5_databases_upgrade_cleanly_to_v6_and_support_range_comments() {
     }
     assert_eq!(version(&v5_path), 5);
 
-    // Upgrade both to v6 and compare against a fresh v6 database.
-    let fresh_path = repo.0.join(".git/fresh-v6.db");
+    // Upgrade both to v7 and compare against a fresh v7 database.
+    let fresh_path = repo.0.join(".git/fresh-v7.db");
     Store::open(&fresh_path).unwrap();
     let mut from_v1 = Store::open(&v1_path).unwrap();
     let mut from_v5 = Store::open(&v5_path).unwrap();
 
-    assert_eq!(version(&fresh_path), 6);
-    assert_eq!(version(&v1_path), 6);
-    assert_eq!(version(&v5_path), 6);
+    assert_eq!(version(&fresh_path), 7);
+    assert_eq!(version(&v1_path), 7);
+    assert_eq!(version(&v5_path), 7);
     assert_eq!(schema(&fresh_path), schema(&v1_path));
     assert_eq!(schema(&fresh_path), schema(&v5_path));
 
@@ -325,7 +325,7 @@ fn v1_and_v5_databases_upgrade_cleanly_to_v6_and_support_range_comments() {
                 path: Some("a.txt"),
                 line: Some((2, Side::New)),
                 end_line: Some(4),
-                body: "Range after v1->v6",
+                body: "Range after v1->v7",
             },
         )
         .unwrap();
@@ -348,7 +348,7 @@ fn v1_and_v5_databases_upgrade_cleanly_to_v6_and_support_range_comments() {
                 path: Some("a.txt"),
                 line: Some((1, Side::Old)),
                 end_line: Some(3),
-                body: "Base range after v5->v6",
+                body: "Base range after v5->v7",
             },
         )
         .unwrap();

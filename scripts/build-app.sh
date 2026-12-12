@@ -9,12 +9,19 @@ swift build --package-path "$root/app" -c release
 bin=$(swift build --package-path "$root/app" -c release --show-bin-path)
 
 app="$root/build/Review Desk.app"
+if [ -n "${REVIEW_DESK_BUNDLE_DEADCHECK:-}" ]; then
+    test -x "$REVIEW_DESK_BUNDLE_DEADCHECK" || { echo "Expected an executable Deadcheck binary" >&2; exit 1; }
+fi
 # Assemble from scratch so no stale file from an older build ends up signed (or unsigned).
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/ReviewDesk" "$app/Contents/MacOS/ReviewDesk"
 # Executables in a signed bundle belong in Contents/MacOS.
 cp "$root/target/release/review-desk" "$app/Contents/MacOS/review-desk"
+if [ -n "${REVIEW_DESK_BUNDLE_DEADCHECK:-}" ]; then
+    cp "$REVIEW_DESK_BUNDLE_DEADCHECK" "$app/Contents/MacOS/deadcheck"
+    codesign --force --sign - "$app/Contents/MacOS/deadcheck"
+fi
 cp "$root/app/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp -R "$bin/ReviewDesk_ReviewDesk.bundle" "$app/Contents/Resources/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
