@@ -124,6 +124,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(AppModel.self) private var model
     @Environment(OnboardingModel.self) private var onboarding
+    @Environment(AppearanceSettings.self) private var appearance
 
     var body: some View {
         Group {
@@ -160,6 +161,7 @@ struct ContentView: View {
             }
             delegate.cleanup = { onboarding.endTutorial(); model.stop() }
             model.onReviewsChanged = { notifications.observe($0) }
+            model.userAllowNetwork = appearance.deadcheckAllowNetwork
             model.start()
             if model.loaded { onboarding.offerIfNeeded(hasReviews: !model.reviews.isEmpty) }
             let options = LaunchOptions.current
@@ -185,6 +187,10 @@ struct ContentView: View {
                 onboarding.setup.preview()
             }
             await Snapshot.runIfRequested(model: onboarding.tutorial ?? model)
+        }
+        .onChange(of: appearance.deadcheckAllowNetwork) { _, newValue in
+            model.userAllowNetwork = newValue
+            if model.selectedReviewID != nil { model.reload(keepPosition: true) }
         }
     }
 

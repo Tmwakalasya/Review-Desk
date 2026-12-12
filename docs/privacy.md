@@ -1,6 +1,6 @@
 # Privacy and local data
 
-This page describes the Review Desk v0.8.0 implementation and release metadata.
+This page covers the local review workflow and optional dependency checks.
 Review Desk is local-first: reviews are stored in a local SQLite database and
 the review loop does not require an account or Review Desk server.
 
@@ -15,7 +15,10 @@ On macOS, the default database is exactly:
 The CLI and Mac app share that file. `REVIEW_DESK_DB` overrides the default with
 another database path, and `review-desk db` prints the path currently selected.
 The database contains review metadata, comments, patches, and the captured text
-for submitted changes; it can therefore contain source code.
+for submitted changes. It can contain source code. Dependency changes also
+store base and candidate manifests, companion files such as lockfiles,
+captured restrictions, scan metadata, normalized findings and policy receipts.
+Consider the database and backups sensitive even if a diff hides large files.
 
 ## Export and retention
 
@@ -30,7 +33,8 @@ review-desk export REVIEW_ID --output /path/to/review.json
 ```
 
 The export includes review metadata, every round, captured file text and
-patches, comments, and evidence. It is sensitive and is created without
+patches, comments, agent reports, provider run history and approval receipts.
+Separate scanner input copies are excluded. It is sensitive and is created without
 overwriting an existing file. Without `--output`, JSON is written to stdout.
 
 Deletion of stored review data is intentionally not exposed through the agent-reachable CLI or MCP server. In the Mac and Windows desktop apps, a human reviewer can permanently delete an individual review through the confirmed **Delete Review…** action (which cascades rounds, captured files, comments, and evidence in SQLite); for full database removal, use the host operating system with the backup/WAL caveats below.
@@ -91,13 +95,23 @@ cleanup or CLI delete command; use `review-desk export` for JSON export.
 
 ## Network, telemetry, and diagnostics
 
+**Deadcheck lookups are off by default.** Review Desk starts the external Go
+scanner only with user-level permission. The scanner can send package names,
+ecosystems and versions to public registries and OSV. This may include private
+names, development packages and packages from the base revision. Settings →
+Evidence applies across projects. The CLI accepts --allow-network for a single
+run and REVIEW_DESK_ALLOW_NETWORK=1 for a persistent environment preference.
+A root .review-desk.toml can veto access. A project cannot grant permission.
+An agent with shell access can supply CLI flags as the local user. See the
+[dependency guide](deadcheck/implementation.md) for destinations, staging
+and opt-out instructions.
+
 **Metrics are off by default.** If the user explicitly runs
 `review-desk metrics enable`, Review Desk stores a local-only ledger of fixed
 metadata events: activation, review-loop actions, and command failures. Each
 event contains only its allowlisted name, timestamp, app version, and broad
 platform. It never stores source, diffs, comments, filenames, repository
-names, secrets, review IDs, or other content, and this release has no network
-client or upload path.
+names, secrets, review IDs or other content. Metrics have no upload path.
 
 Use `review-desk metrics status` to inspect the setting and count,
 `review-desk metrics disable` to stop new events, or
@@ -105,9 +119,7 @@ Use `review-desk metrics status` to inspect the setting and count,
 Metrics are automatically pruned after 90 days. Disabling does not delete
 existing metrics; use the explicit delete command for that.
 
-The inspected v0.8.0 source contains no Review Desk network client, automatic
-upload path, or update-check implementation. The shipped binary's behavior is
-**UNVERIFIED** beyond that source review for:
+The optional scanner is a separate program. This guide does not verify the behavior of shipped binaries or the host environment for the following activities.
 
 - automatic update checks;
 - crash-report submission by macOS or another host component; and

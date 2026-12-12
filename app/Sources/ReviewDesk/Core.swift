@@ -37,7 +37,9 @@ struct ReviewSummary: Codable, Identifiable, Hashable {
     let addedLines: Int64
     let removedLines: Int64
     let updatedAt: Int64
-
+    let evidenceCritical: Int64
+    let evidenceWarning: Int64
+    let evidenceIncomplete: Bool
     init(
         id: Int64,
         title: String,
@@ -61,6 +63,9 @@ struct ReviewSummary: Codable, Identifiable, Hashable {
         self.viewedFiles = viewedFiles
         self.addedLines = addedLines
         self.removedLines = removedLines
+        self.evidenceCritical = 0
+        self.evidenceWarning = 0
+        self.evidenceIncomplete = false
         self.updatedAt = updatedAt
     }
 
@@ -76,6 +81,9 @@ struct ReviewSummary: Codable, Identifiable, Hashable {
         viewedFiles = try container.decodeIfPresent(Int64.self, forKey: .viewedFiles) ?? 0
         addedLines = try container.decodeIfPresent(Int64.self, forKey: .addedLines) ?? 0
         removedLines = try container.decodeIfPresent(Int64.self, forKey: .removedLines) ?? 0
+        evidenceCritical = try container.decodeIfPresent(Int64.self, forKey: .evidenceCritical) ?? 0
+        evidenceWarning = try container.decodeIfPresent(Int64.self, forKey: .evidenceWarning) ?? 0
+        evidenceIncomplete = try container.decodeIfPresent(Bool.self, forKey: .evidenceIncomplete) ?? false
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
     }
 
@@ -220,6 +228,109 @@ struct Interdiff: Codable, Hashable {
 }
 
 struct StoreRevision: Decodable { let revision: String }
+
+enum ProviderKind: String, Codable, Hashable {
+    case dependency, sast, secrets, tests
+}
+
+enum EvidenceExecutionStatus: String, Codable, Hashable {
+    case completed, partial, failed
+    case timedOut = "timed_out"
+    case unavailable
+    case skippedOfflinePolicy = "skipped_offline_policy"
+}
+
+enum CoverageStatus: String, Codable, Hashable {
+    case complete, partial, unsupported, failed, skipped
+}
+
+enum FindingCategory: String, Codable, Hashable {
+    case vulnerability, deprecation, maintenance, license, sast, secret
+    case testFailure = "test_failure"
+}
+
+enum FindingSeverity: String, Codable, Hashable {
+    case critical, warning, info
+}
+
+enum VerificationStatus: String, Codable, Hashable {
+    case confirmed, unverified, heuristic
+}
+
+struct NetworkDecision: Codable, Hashable {
+    let allowed: Bool
+    let enforcedOfflineByRepo: Bool
+    let userOptedIn: Bool
+    let reason: String
+}
+
+struct CoverageEntry: Codable, Hashable, Identifiable {
+    let scope: String
+    let ecosystem: String?
+    let checkType: String
+    let status: CoverageStatus
+    let checkedCount: Int64
+    let unverifiedCount: Int64
+    let reason: String?
+
+    var id: String { "\(scope)-\(checkType)" }
+}
+
+struct EvidenceFinding: Codable, Hashable, Identifiable {
+    let fingerprint: String
+    let category: FindingCategory
+    let severity: FindingSeverity
+    let verification: VerificationStatus
+    let title: String
+    let description: String?
+    let filePath: String?
+    let line: Int64?
+    let packageName: String?
+    let ecosystem: String?
+    let affectedVersion: String?
+    let suggestedVersion: String?
+    let advisoryId: String?
+    let dependencyPath: [String]
+    let metadataJson: String
+
+    var id: String { "\(fingerprint)-\(filePath ?? "")-\(line ?? 0)" }
+}
+
+struct EvidenceRunRecord: Codable, Hashable, Identifiable {
+    let id: Int64
+    let providerId: String
+    let providerVersion: String?
+    let kind: ProviderKind
+    let snapshotDigest: String
+    let digestMatches: Bool
+    let status: EvidenceExecutionStatus
+    let networkUsed: Bool
+    let durationMs: Int64?
+    let warnings: [String]
+    let startedAt: Int64
+    let completedAt: Int64?
+    let coverage: [CoverageEntry]
+    let findings: [EvidenceFinding]
+}
+
+struct ApprovalStatus: Codable, Hashable {
+    let enforced: Bool
+    let blocked: Bool
+    let message: String
+}
+
+struct RoundEvidenceBundle: Codable, Hashable {
+    let approval: ApprovalStatus
+    let snapshotVerified: Bool
+    let pending: Bool
+    let roundId: Int64
+    let roundNumber: Int64
+    let snapshotDigest: String?
+    let hasManifests: Bool
+    let networkDecision: NetworkDecision
+    let runs: [EvidenceRunRecord]
+}
+
 struct CommentAdded: Decodable { let id: Int64 }
 struct VerdictRecorded: Decodable { let round: Int64 }
 struct DeleteVerification: Decodable {

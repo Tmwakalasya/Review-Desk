@@ -1,4 +1,6 @@
 pub mod bridge;
+pub mod config;
+pub mod evidence;
 pub mod feedback;
 pub mod git;
 pub mod hook;

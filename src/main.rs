@@ -1,3 +1,5 @@
+use review_desk::config::cli_user_allow_network;
+use review_desk::evidence::{self, ExecutionStatus, RoundEvidence, Severity};
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
@@ -16,9 +18,9 @@ Review Desk: review the work coding agents hand you, and send feedback back.
 
 For agents
   submit --title TEXT [--request TEXT] [--look-for TEXT]... [--summary TEXT]
-         [--agent NAME] [--base REV] [--repo PATH]
+         [--agent NAME] [--base REV] [--repo PATH] [--allow-network] [--skip-evidence]
                                Submit the working copy as a new review
-  submit --review ID [--summary TEXT] [--base REV]
+  submit --review ID [--summary TEXT] [--base REV] [--allow-network] [--skip-evidence]
                                Submit the next round of an existing review
   feedback ID [--wait SECONDS] [--json]
                                The reviewer's decision. Exit status: 0 approved,
@@ -29,6 +31,10 @@ For reviewers
   list [--all]                 Open reviews (--all includes approved and closed)
   show ID [--round N] [--diff] A review, its files and comments
   interdiff ID [--round N]     What changed since the previous round
+  evidence show ID [--round N] [--json]
+                               Show dependency scan coverage and findings
+  evidence run ID [--round N] [--allow-network] [--json]
+                               Re-run applicable evidence providers for a round
   comment ID [--round N] [--file PATH [--line N | --old-line N] [--end-line M]] TEXT
                                Comment on the round you read
   request-changes ID [--round N] [NOTE]
@@ -152,12 +158,13 @@ fn run() -> Result<u8> {
                     "--repo",
                     "--review",
                 ],
-                &[],
+                &["--allow-network", "--skip-evidence"],
             )?)?,
             "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
             "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
             "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
             "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
+            "evidence" => run_evidence(rest)?,
             "comment" => comment(&Args::parse(
                 rest,
                 &["--round", "--file", "--line", "--old-line", "--end-line"],
@@ -379,6 +386,8 @@ fn submit(args: &Args) -> Result<()> {
         .into());
     }
     let summary = args.one("--summary")?;
+    let skip_evidence = args.has("--skip-evidence");
+    let user_allow_network = cli_user_allow_network(args.has("--allow-network"));
     if let Some(id) = args.one("--review")? {
         let id = review_id(id)?;
         for flag in ["--title", "--request", "--look-for", "--agent", "--repo"] {
@@ -386,19 +395,23 @@ fn submit(args: &Args) -> Result<()> {
                 return Err(format!("{flag} applies only to a new review.").into());
             }
         }
-        let review = Store::open_default()?.review(id)?;
+        let mut store = Store::open_default()?;
+        let review = store.review(id)?;
         let root = PathBuf::from(&review.repo_root);
         let base = match args.one("--base")? {
             Some(base) => snapshot::resolve_base(&root, Some(base))?,
             None => review.latest()?.base.clone(),
         };
         let captured = capture(&root, &base)?;
-        let round =
-            Store::open_default()?.add_round(id, summary, session().as_deref(), &captured)?;
+        let round = store.add_round(id, summary, session().as_deref(), &captured)?;
         println!(
             "Submitted round {round} of review #{id} · {} files.",
             captured.files.len()
         );
+        if !skip_evidence && evidence::ManifestDetector::has_manifests(&captured.files) {
+            let saved = store.run_evidence(id, round, user_allow_network)?;
+            print_evidence_brief(&saved);
+        }
         println!(
             "Wait for feedback: review-desk feedback {id} --wait {}",
             feedback::SUGGESTED_WAIT
@@ -420,7 +433,8 @@ fn submit(args: &Args) -> Result<()> {
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
         .collect();
-    let id = Store::open_default()?.create_review(
+    let mut store = Store::open_default()?;
+    let id = store.create_review(
         &NewReview {
             title,
             request: args.one("--request")?,
@@ -435,11 +449,146 @@ fn submit(args: &Args) -> Result<()> {
         "Submitted review #{id} · round 1 · {} files.",
         captured.files.len()
     );
+    if !skip_evidence && evidence::ManifestDetector::has_manifests(&captured.files) {
+        let saved = store.run_evidence(id, 1, user_allow_network)?;
+        print_evidence_brief(&saved);
+    }
     println!(
         "Wait for feedback: review-desk feedback {id} --wait {}",
         feedback::SUGGESTED_WAIT
     );
     Ok(())
+}
+
+fn print_evidence_brief(envelopes: &[evidence::EvidenceEnvelope]) {
+    for env in envelopes {
+        let status = match env.execution.status {
+            ExecutionStatus::Completed => {
+                let crit = env
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Critical)
+                    .count();
+                let warn = env
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Warning)
+                    .count();
+                format!("completed ({crit} critical, {warn} warnings)")
+            }
+            ExecutionStatus::Partial => "partial scan".to_owned(),
+            ExecutionStatus::SkippedOfflinePolicy => "skipped (offline policy)".to_owned(),
+            ExecutionStatus::Unavailable => "unavailable (binary not found)".to_owned(),
+            ExecutionStatus::TimedOut => "timed out".to_owned(),
+            ExecutionStatus::Failed => "failed".to_owned(),
+        };
+        println!("Evidence: {} · {status}", env.provider_id);
+    }
+}
+
+fn run_evidence(rest: &[String]) -> Result<()> {
+    let Some((sub, tail)) = rest.split_first() else {
+        return Err(
+            "Usage: review-desk evidence show|run ID [--round N] [--allow-network] [--json]".into(),
+        );
+    };
+    match sub.as_str() {
+        "show" => {
+            let parsed = Args::parse(tail, &["--round"], &["--json"])?;
+            let id = parsed.id_only("evidence show ID [--round N] [--json]")?;
+            let round = number("--round", parsed.one("--round")?)?;
+            let user_allow_network = cli_user_allow_network(false);
+            let bundle = Store::open_default()?.round_evidence(id, round, user_allow_network)?;
+            if parsed.has("--json") {
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            } else {
+                print_evidence_bundle(id, &bundle);
+            }
+            Ok(())
+        }
+        "run" => {
+            let parsed = Args::parse(tail, &["--round"], &["--allow-network", "--json"])?;
+            let id = parsed.id_only("evidence run ID [--round N] [--allow-network] [--json]")?;
+            let round_arg = number("--round", parsed.one("--round")?)?;
+            let user_allow_network = cli_user_allow_network(parsed.has("--allow-network"));
+            let mut store = Store::open_default()?;
+            let number = store.round_stored(id, round_arg)?.info.number;
+            store.run_evidence(id, number, user_allow_network)?;
+            let bundle = store.round_evidence(id, Some(number), user_allow_network)?;
+            if parsed.has("--json") {
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            } else {
+                print_evidence_bundle(id, &bundle);
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "Unknown evidence subcommand {other:?}. Use: review-desk evidence show|run ID"
+        )
+        .into()),
+    }
+}
+
+fn print_evidence_bundle(review_id: i64, bundle: &RoundEvidence) {
+    println!(
+        "Evidence for review #{review_id} · round {}",
+        bundle.round_number
+    );
+    if let Some(digest) = &bundle.snapshot_digest {
+        println!("Snapshot: {digest}");
+    }
+    println!("Network policy: {}", bundle.network_decision.reason);
+    println!("Approval: {}", bundle.approval.message);
+    if bundle.has_manifests && !bundle.snapshot_verified {
+        println!("Unverified snapshot. Submit a new round to scan.");
+    }
+    if bundle.pending {
+        println!("Scan pending. Earlier results are historical.");
+    }
+    if bundle.runs.is_empty() {
+        println!(
+            "{}",
+            if bundle.has_manifests {
+                "No evidence runs recorded yet. Run: review-desk evidence run ID"
+            } else {
+                "No supported dependency manifests changed in this round."
+            }
+        );
+        return;
+    }
+    for run in &bundle.runs {
+        println!(
+            "\nProvider: {} ({:?}) · {:?} · {} findings",
+            run.provider_id,
+            run.kind,
+            run.status,
+            run.findings.len()
+        );
+        for cov in &run.coverage {
+            let reason = cov
+                .reason
+                .as_deref()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            println!(
+                "  coverage: {} [{}] -> {:?} ({} checked){reason}",
+                cov.scope, cov.check_type, cov.status, cov.checked_count
+            );
+        }
+        for f in &run.findings {
+            let place = match (&f.file_path, f.line) {
+                (Some(p), Some(l)) => format!("{p}:{l}"),
+                (Some(p), None) => p.clone(),
+                _ => "-".to_owned(),
+            };
+            println!(
+                "  [{:?}] {} ({}) @ {place}",
+                f.severity,
+                f.title,
+                f.category.as_str()
+            );
+        }
+    }
 }
 
 /// The agent session submitting, from the SessionStart hook's export.
