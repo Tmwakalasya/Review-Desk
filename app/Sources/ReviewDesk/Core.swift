@@ -33,7 +33,51 @@ struct ReviewSummary: Codable, Identifiable, Hashable {
     let status: ReviewStatus
     let rounds: Int64
     let files: Int64
+    let viewedFiles: Int64
+    let addedLines: Int64
+    let removedLines: Int64
     let updatedAt: Int64
+
+    init(
+        id: Int64,
+        title: String,
+        repoRoot: String,
+        agent: String?,
+        status: ReviewStatus,
+        rounds: Int64,
+        files: Int64,
+        viewedFiles: Int64 = 0,
+        addedLines: Int64 = 0,
+        removedLines: Int64 = 0,
+        updatedAt: Int64
+    ) {
+        self.id = id
+        self.title = title
+        self.repoRoot = repoRoot
+        self.agent = agent
+        self.status = status
+        self.rounds = rounds
+        self.files = files
+        self.viewedFiles = viewedFiles
+        self.addedLines = addedLines
+        self.removedLines = removedLines
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int64.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        repoRoot = try container.decode(String.self, forKey: .repoRoot)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
+        status = try container.decode(ReviewStatus.self, forKey: .status)
+        rounds = try container.decode(Int64.self, forKey: .rounds)
+        files = try container.decode(Int64.self, forKey: .files)
+        viewedFiles = try container.decodeIfPresent(Int64.self, forKey: .viewedFiles) ?? 0
+        addedLines = try container.decodeIfPresent(Int64.self, forKey: .addedLines) ?? 0
+        removedLines = try container.decodeIfPresent(Int64.self, forKey: .removedLines) ?? 0
+        updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
+    }
 
     var repoName: String { URL(fileURLWithPath: repoRoot).lastPathComponent }
 }
@@ -86,9 +130,33 @@ struct Comment: Codable, Hashable, Identifiable {
     let id: Int64
     let path: String?
     let line: Int64?
+    let endLine: Int64?
     let side: Side?
     let body: String
     let createdAt: Int64
+
+    init(
+        id: Int64,
+        path: String?,
+        line: Int64?,
+        endLine: Int64? = nil,
+        side: Side?,
+        body: String,
+        createdAt: Int64
+    ) {
+        self.id = id
+        self.path = path
+        self.line = line
+        self.endLine = endLine
+        self.side = side
+        self.body = body
+        self.createdAt = createdAt
+    }
+
+    var isRange: Bool {
+        guard let line, let endLine else { return false }
+        return endLine > line
+    }
 }
 
 struct Round: Codable, Hashable {
@@ -154,6 +222,13 @@ struct Interdiff: Codable, Hashable {
 struct StoreRevision: Decodable { let revision: String }
 struct CommentAdded: Decodable { let id: Int64 }
 struct VerdictRecorded: Decodable { let round: Int64 }
+struct DeleteVerification: Decodable {
+    let deletedReviews: Int64
+    let deletedRounds: Int64
+    let deletedFiles: Int64
+    let deletedComments: Int64
+    let deletedEvidence: Int64
+}
 struct Nothing: Decodable {}
 
 struct CoreError: LocalizedError {

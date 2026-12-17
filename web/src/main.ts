@@ -1,15 +1,15 @@
-import { camelize, isCommentableDiffRow, matchesSideComment, matchesUnifiedComment, parsePatch, sideCellTarget, sideCellTooltip, toSideBySide, unifiedRowTarget, unifiedRowTooltip, type DiffRow, type DiffSide, type SideColumn } from "./transform.js";
+import { camelize, extendDraftRange, formatCommentRange, isCommentableDiffRow, isGeneratedOrLockfile, matchesSideComment, matchesUnifiedComment, parsePatch, sideCellTarget, sideCellTooltip, toSideBySide, unifiedRowTarget, unifiedRowTooltip, type DiffRow, type DiffSide, type SideColumn } from "./transform.js";
 
 type Status = "needs_review" | "changes_requested" | "approved" | "closed";
 type Side = DiffSide;
 type Verdict = "approved" | "changes_requested";
 type DiffMode = "unified" | "side-by-side";
 type AttentionLevel = "info" | "caution" | "high";
-interface ReviewSummary { id: number; title: string; repoRoot: string; status: Status; rounds: number; files: number; }
+interface ReviewSummary { id: number; title: string; repoRoot: string; status: Status; rounds: number; files: number; viewedFiles?: number; addedLines?: number; removedLines?: number; }
 interface RoundInfo { id: number; number: number; summary?: string; base: string; head?: string; branch?: string; verdict?: Verdict; verdictAt?: number; submittedAt: number; fileCount: number; snapshotDigest?: string | null; }
 interface Review { id: number; title: string; request?: string; lookFor: string[]; repoRoot: string; status: Status; rounds: RoundInfo[]; }
 interface RoundFile { path: string; previousPath?: string; change: string; patch?: string; notice?: string; before?: string; after?: string; viewed: boolean; }
-interface Comment { id: number; path?: string; line?: number; side?: Side; body: string; createdAt: number; }
+interface Comment { id: number; path?: string; line?: number; endLine?: number; side?: Side; body: string; createdAt: number; }
 interface Evidence { id: number; digest: string; provider: string; check: string; result: string; startedAt: number; finishedAt: number; provenance: string; runId?: string | null; verified: boolean; stale: boolean; }
 interface AttentionSignal { code: string; level: AttentionLevel; title: string; detail: string; advisory: boolean; }
 interface Round { info: RoundInfo; files: RoundFile[]; comments: Comment[]; evidence?: Evidence[]; currentSnapshotDigest?: string | null; attention?: AttentionSignal[]; }
@@ -43,7 +43,7 @@ const state: {
   onlySince: boolean;
   diffMode: DiffMode;
   loading: boolean;
-  draft: { body: string; path?: string; line?: number; side?: Side };
+  draft: { body: string; path?: string; line?: number; endLine?: number; side?: Side };
   page: "desk" | "welcome" | "setup" | "tutorial";
   setupPath: string;
   setupPlan?: SetupPlan;
@@ -68,6 +68,7 @@ let lastRoundFingerprint = "";
 let lastRenderedView: "none" | "welcome" | "setup" | "empty-desk" | "detail" = "none";
 let lastRenderedDiffKey: string | undefined;
 let lastRenderedDetailKey: string | undefined;
+const expandedGeneratedFiles = new Set<string>();
 
 function resetRenderCache(): void {
   lastListFingerprint = "";
@@ -91,16 +92,16 @@ function listDataFingerprint(): string {
  * click event when a scrollable button is rebuilt during interaction. Handle
  * pointerup explicitly, while retaining click for keyboard activation.
  */
-function activate(node: HTMLElement, action: () => void): void {
+function activate(node: HTMLElement, action: (event: MouseEvent) => void): void {
   let pointerAt = -Infinity;
   node.addEventListener("pointerup", event => {
     if (typeof PointerEvent !== "undefined" && event instanceof PointerEvent && event.button !== 0) return;
     pointerAt = performance.now();
-    action();
+    action(event);
   });
-  node.addEventListener("click", () => {
+  node.addEventListener("click", event => {
     if (performance.now() - pointerAt < 500) return;
-    action();
+    action(event);
   });
 }
 function protectDraft(): boolean {
@@ -111,13 +112,43 @@ function protectDraft(): boolean {
   }
   return false;
 }
-function targetComment(path?: string, line?: number, side?: Side): void {
+function targetComment(path?: string, line?: number, side?: Side, extend = false): void {
   if (!canComment()) return;
+  saveDraft();
+  const sameAnchor = extend
+    && path !== undefined
+    && line !== undefined
+    && state.draft.path === path
+    && state.draft.line !== undefined
+    && (state.draft.side ?? "new") === (side ?? "new");
+  if (sameAnchor) {
+    if (writing) {
+      showError("Add or clear your comment before leaving its context.");
+      return;
+    }
+    const ranged = extendDraftRange(state.draft, { path, line, side });
+    state.draft = ranged.endLine === undefined
+      ? { body: state.draft.body, path: ranged.path, line: ranged.line, side: ranged.side }
+      : { body: state.draft.body, path: ranged.path, line: ranged.line, endLine: ranged.endLine, side: ranged.side };
+    clearError();
+    renderDetails();
+    renderDiff();
+    byId<HTMLTextAreaElement>("comment-body")?.focus();
+    return;
+  }
   if (protectDraft()) return;
   state.draft = { body: "", path, line, side };
   renderDetails();
   renderDiff();
   byId<HTMLTextAreaElement>("comment-body")?.focus();
+}
+function isLineInDraftRange(path: string | undefined, line: number | undefined, side: Side): boolean {
+  if (!path || line === undefined) return false;
+  if (state.draft.path !== path || state.draft.line === undefined) return false;
+  if ((state.draft.side ?? "new") !== side) return false;
+  const start = state.draft.line;
+  const end = state.draft.endLine ?? start;
+  return line >= start && line <= end;
 }
 function canComment(): boolean {
   const review = state.review;
@@ -170,6 +201,7 @@ async function startTutorial(): Promise<void> {
     state.earlierComments = [];
     state.onlySince = false;
     state.draft = { body: "" };
+    expandedGeneratedFiles.clear();
     resetRenderCache();
     clearError();
   } catch (error) {
@@ -216,6 +248,7 @@ async function exitTutorial(shouldRefresh = true): Promise<boolean> {
     state.earlierComments = [];
     state.onlySince = false;
     state.draft = { body: "" };
+    expandedGeneratedFiles.clear();
     resetRenderCache();
     clearError();
   } catch (error) {
@@ -321,7 +354,7 @@ function renderSetup(): void {
   byId<HTMLElement>("diff-pane").replaceChildren(withText("div", "empty", "Setup preview"));
 }
 function saveDraft(): void { const input = document.querySelector<HTMLTextAreaElement>("#comment-body"); if (input) state.draft.body = input.value; }
-function targetLabel(): string { const target = state.draft; return target.path ? `${target.path}${target.line ? `:${target.line} (${target.side === "old" ? "base" : "current"})` : ""}` : "general review comment"; }
+function targetLabel(): string { const target = state.draft; return target.path ? formatCommentRange(target.path, target.line, target.endLine, target.side) : "general review comment"; }
 
 // Keep the Windows diff readable without depending on a native syntax engine.
 // This deliberately uses a conservative lexer: unknown text remains plain and
@@ -370,6 +403,7 @@ async function refresh(): Promise<void> {
       state.selectedRound = undefined;
       state.selectedFile = undefined;
       state.draft = { body: "" };
+      expandedGeneratedFiles.clear();
       resetRenderCache();
       selectionCleared = true;
     }
@@ -436,7 +470,10 @@ async function loadRound(id: number, number: number, keepPosition: boolean, revi
       && nextSelectedFile === state.selectedFile
       && lastRenderedView === "detail"
       && nextFingerprint === lastRoundFingerprint;
-    if (changesContext()) state.draft = { body: "" };
+    if (changesContext()) {
+      state.draft = { body: "" };
+      expandedGeneratedFiles.clear();
+    }
     state.review = freshReview;
     state.selectedId = id;
     state.round = round;
@@ -467,10 +504,31 @@ function renderList(): void {
     for (const review of reviews) {
       const button = withText("button", `review-button${review.id === state.selectedId && state.page !== "tutorial" ? " selected" : ""}`, "");
       button.type = "button";
-      button.replaceChildren(
+      const children: HTMLElement[] = [
         withText("div", "review-title", review.title),
         withText("div", "review-meta", `${review.repoRoot.split(/[\\/]/).at(-1) ?? review.repoRoot} · ${review.rounds} round${review.rounds === 1 ? "" : "s"}`),
-      );
+      ];
+      const added = review.addedLines ?? 0;
+      const removed = review.removedLines ?? 0;
+      const viewed = review.viewedFiles ?? 0;
+      const statParts: Array<HTMLElement | Text> = [];
+      if (added > 0 || removed > 0) {
+        const plus = withText("span", "stat-added", `+${added}`);
+        if (plus.style) plus.style.color = "var(--green)";
+        const minus = withText("span", "stat-removed", `−${removed}`);
+        if (minus.style) minus.style.color = "var(--red)";
+        statParts.push(plus, text(" "), minus);
+      }
+      if (viewed > 0 && review.files > 0) {
+        if (statParts.length) statParts.push(text(" · "));
+        statParts.push(withText("span", "stat-viewed", `${viewed}/${review.files} viewed`));
+      }
+      if (statParts.length) {
+        const stats = el("div", "review-meta review-stats");
+        stats.append(...statParts);
+        children.push(stats);
+      }
+      button.replaceChildren(...children);
       activate(button, () => { void selectReviewFromSidebar(review.id); });
       root.append(button);
     }
@@ -624,6 +682,13 @@ function renderDetails(): void {
     close.onclick = () => { void closeReview(); };
     actions.append(close);
   }
+  if (state.page !== "tutorial") {
+    const remove = withText("button", "request-button", "Delete review");
+    remove.type = "button";
+    remove.disabled = writing;
+    remove.onclick = () => { void deleteReview(); };
+    actions.append(remove);
+  }
   root.append(actions);
   const files = el("div", "file-list");
   for (const source of visibleFiles()) {
@@ -689,9 +754,10 @@ async function submitComment(): Promise<void> {
   ++readGeneration;
   renderDetails();
   try {
-    await invoke("add_comment", reviewArgs({ id: review.id, round: round.info.number, path: state.draft.path, line: state.draft.line, side: state.draft.side, body }));
+    await invoke("add_comment", reviewArgs({ id: review.id, round: round.info.number, path: state.draft.path, line: state.draft.line, end_line: state.draft.endLine, side: state.draft.side, body }));
     state.draft = { body: "" };
     renderDetails();
+    renderDiff();
     await loadRound(review.id, round.info.number, true);
   } catch (error) {
     showError(error);
@@ -743,6 +809,47 @@ async function closeReview(): Promise<void> {
     renderDetails();
   }
 }
+async function deleteReview(): Promise<void> {
+  const review = state.review;
+  if (writing || state.page === "tutorial" || !review) return;
+  if (!window.confirm(`Permanently delete "${review.title}" and all of its rounds and comments?`)) return;
+  writing = true;
+  ++readGeneration;
+  renderDetails();
+  let deleted = false;
+  try {
+    await invoke("delete_review", { id: review.id });
+    state.reviews = state.reviews.filter(item => item.id !== review.id);
+    state.selectedId = undefined;
+    state.selectedRound = undefined;
+    state.selectedFile = undefined;
+    state.review = undefined;
+    state.round = undefined;
+    state.interdiff = undefined;
+    state.earlierComments = [];
+    state.onlySince = false;
+    state.draft = { body: "" };
+    expandedGeneratedFiles.clear();
+    resetRenderCache();
+    clearError();
+    deleted = true;
+  } catch (error) {
+    showError(error);
+  } finally {
+    writing = false;
+  }
+  if (deleted) {
+    renderList();
+    if (!state.reviews.length) renderWelcome();
+    else {
+      renderDetails();
+      renderDiff();
+    }
+    await refresh();
+  } else {
+    renderDetails();
+  }
+}
 async function deleteComment(comment: Comment): Promise<void> {
   const review = state.review;
   const round = state.round;
@@ -770,6 +877,12 @@ async function toggleViewed(file: RoundFile): Promise<void> {
   try {
     await invoke("set_viewed", reviewArgs({ id: review.id, round: round.info.number, path: file.path, viewed: !file.viewed }));
     await loadRound(review.id, round.info.number, true);
+    const summary = state.reviews.find(item => item.id === review.id);
+    if (summary && state.review && state.round && state.page !== "tutorial" && state.review.rounds.at(-1)?.number === state.round.info.number) {
+      summary.viewedFiles = state.round.files.filter(item => item.viewed).length;
+      summary.files = state.round.files.length;
+      renderList();
+    }
   } catch (error) {
     showError(error);
   } finally {
@@ -782,7 +895,8 @@ function renderDiff(): void {
   const root = byId<HTMLElement>("diff-pane");
   const round = state.round;
   const path = state.selectedFile;
-  const diffKey = round && path ? `${state.page}:${state.selectedId ?? ""}:${round.info.number}:${path}:${state.onlySince}` : undefined;
+  const collapsed = !!path && isGeneratedOrLockfile(path) && !expandedGeneratedFiles.has(path);
+  const diffKey = round && path ? `${state.page}:${state.selectedId ?? ""}:${round.info.number}:${path}:${state.onlySince}:${collapsed}` : undefined;
   const sameDiff = diffKey !== undefined && diffKey === lastRenderedDiffKey;
   const savedScrollTop = sameDiff && typeof root.scrollTop === "number" ? root.scrollTop : 0;
   clear(root);
@@ -831,8 +945,25 @@ function renderDiff(): void {
   }
   if (source.patch) {
     const comments = round.comments.filter(comment => comment.path === path);
-    if (state.diffMode === "side-by-side") renderSideBySide(root, source.patch, comments);
-    else renderPatch(root, source.patch, comments);
+    if (collapsed) {
+      const banner = el("div", "notice generated-collapsed");
+      const note = comments.length
+        ? `Generated or lockfile diff collapsed by default (${comments.length} comment${comments.length === 1 ? "" : "s"}).`
+        : "Generated or lockfile diff collapsed by default.";
+      banner.append(withText("p", "", note));
+      const show = withText("button", "secondary-button", "Show diff");
+      show.type = "button";
+      show.onclick = () => {
+        expandedGeneratedFiles.add(path);
+        renderDiff();
+      };
+      banner.append(show);
+      root.append(banner);
+    } else if (state.diffMode === "side-by-side") {
+      renderSideBySide(root, source.patch, comments);
+    } else {
+      renderPatch(root, source.patch, comments);
+    }
   } else {
     root.append(withText("div", "empty", "No textual changes. File metadata or path may have changed."));
   }
@@ -851,22 +982,27 @@ function renderPatch(root: HTMLElement, patch: string, comments: Comment[]): voi
       container.append(withText("div", "diff-row hunk", row.text));
       continue;
     }
-    const node = withText("button", `diff-row ${row.kind}`, "");
+    const target = unifiedRowTarget(row);
+    const inRange = isLineInDraftRange(state.selectedFile, target.line, target.side);
+    const node = withText("button", `diff-row ${row.kind}${inRange ? " in-range" : ""}`, "");
     node.type = "button";
     node.title = unifiedRowTooltip(row);
+    if (inRange && node.style) {
+      node.style.background = "var(--accent-soft)";
+      node.style.boxShadow = "inset 3px 0 0 var(--accent)";
+    }
     node.append(
       withText("span", "line", row.oldLine ? String(row.oldLine) : ""),
       withText("span", "line", row.newLine ? String(row.newLine) : ""),
       text(row.kind === "added" ? "+" : row.kind === "removed" ? "-" : " "),
     );
     appendHighlightedCode(node, row.text, state.selectedFile ?? "");
-    activate(node, () => {
+    activate(node, event => {
       if (state.onlySince && row.kind === "removed") {
         showError("Comments on earlier-round lines must be added in the full diff.");
         return;
       }
-      const target = unifiedRowTarget(row);
-      targetComment(state.selectedFile, target.line, target.side);
+      targetComment(state.selectedFile, target.line, target.side, Boolean(event?.shiftKey));
     });
     container.append(node);
     for (const comment of comments.filter(item => matchesUnifiedComment(row, item))) {
@@ -906,9 +1042,17 @@ function renderSideBySide(root: HTMLElement, patch: string, comments: Comment[])
 function renderSideCell(row: DiffRow | undefined, column: SideColumn, comments: Comment[]): HTMLElement {
   const cell = el("div", `side-cell${row ? ` ${row.kind}` : " placeholder"}`);
   if (!row || !commentable(row)) return cell;
-  const button = withText("button", "side-line", "");
+  const target = sideCellTarget(row, column);
+  const inRange = isLineInDraftRange(state.selectedFile, target.line, target.side);
+  const button = withText("button", `side-line${inRange ? " in-range" : ""}`, "");
   button.type = "button";
-  if (button.style) button.style.gridTemplateColumns = "52px 18px minmax(0, 1fr)";
+  if (button.style) {
+    button.style.gridTemplateColumns = "52px 18px minmax(0, 1fr)";
+    if (inRange) {
+      button.style.background = "var(--accent-soft)";
+      button.style.boxShadow = "inset 3px 0 0 var(--accent)";
+    }
+  }
   button.title = sideCellTooltip(row, column);
   const lineNumber = column === "left" ? row.oldLine : row.newLine;
   const marker = column === "left"
@@ -919,13 +1063,12 @@ function renderSideCell(row: DiffRow | undefined, column: SideColumn, comments: 
     text(marker),
   );
   appendHighlightedCode(button, row.text, state.selectedFile ?? "");
-  activate(button, () => {
+  activate(button, event => {
     if (state.onlySince && column === "left") {
       showError("Comments on earlier-round lines must be added in the full diff.");
       return;
     }
-    const target = sideCellTarget(row, column);
-    targetComment(state.selectedFile, target.line, target.side);
+    targetComment(state.selectedFile, target.line, target.side, Boolean(event?.shiftKey));
   });
   cell.append(button);
   for (const comment of comments.filter(item => matchesSideComment(row, column, item))) {
@@ -936,7 +1079,7 @@ function renderSideCell(row: DiffRow | undefined, column: SideColumn, comments: 
 function appendComment(root: HTMLElement, comment: Comment, allowDelete: boolean): void {
   const card = el("article", "comment");
   const label = el("div", "comment-label");
-  label.append(text(`${comment.path ?? "General"}${comment.line ? `:${comment.line} (${comment.side === "old" ? "base" : "current"})` : ""}`));
+  label.append(text(formatCommentRange(comment.path, comment.line, comment.endLine, comment.side)));
   if (allowDelete && !state.round?.info.verdict) {
     const remove = withText("button", "comment-delete", "Delete");
     remove.type = "button";

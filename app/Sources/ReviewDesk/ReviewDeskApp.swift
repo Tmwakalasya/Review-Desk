@@ -202,6 +202,7 @@ struct ContentView: View {
 struct ReviewWorkspace: View {
     @Environment(AppModel.self) private var model
     var body: some View {
+        let deleteTitle = model.pendingDeleteReview.map { "Delete review #\($0.id)?" } ?? "Delete review?"
         NavigationSplitView {
             Sidebar().navigationSplitViewColumnWidth(min: model.isTutorial ? 180 : 230,
                 ideal: model.isTutorial ? 210 : 270, max: model.isTutorial ? 230 : 360)
@@ -211,6 +212,23 @@ struct ReviewWorkspace: View {
         } detail: { DiffPane() }
         .overlay(alignment: .bottom) { if let toast = model.toast { ToastView(toast: toast) } }
         .animation(.easeOut(duration: 0.2), value: model.toast)
+        .alert(
+            deleteTitle,
+            isPresented: Binding(
+                get: { model.pendingDeleteReview != nil },
+                set: { if !$0 { model.pendingDeleteReview = nil } }
+            ),
+            presenting: model.pendingDeleteReview
+        ) { target in
+            Button("Delete", role: .destructive) {
+                model.deleteReview(target.id)
+            }
+            Button("Cancel", role: .cancel) {
+                model.pendingDeleteReview = nil
+            }
+        } message: { target in
+            Text("“\(target.title)” and its captured rounds, comments, and evidence will be permanently deleted from the local database. This cannot be undone.")
+        }
     }
 }
 
@@ -224,6 +242,15 @@ struct ReviewCommands: Commands {
                 .keyboardShortcut("]", modifiers: .command)
             Button("Previous File") { model.moveFile(by: -1) }
                 .keyboardShortcut("[", modifiers: .command)
+            Button("Next Hunk") { model.moveHunk(by: 1) }
+                .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+                .disabled(model.selectedFile == nil)
+            Button("Previous Hunk") { model.moveHunk(by: -1) }
+                .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+                .disabled(model.selectedFile == nil)
+            Button("Find in Diff") { model.requestDiffSearch() }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(model.selectedFile == nil)
             Button("Mark File Viewed") { model.toggleViewedCurrent() }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
             Divider()
@@ -240,6 +267,11 @@ struct ReviewCommands: Commands {
             Button("Approve") { model.decide(.approved) }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(!model.canApprove)
+            Divider()
+            Button("Delete Review…") {
+                if let id = model.selectedReviewID { model.requestDeleteReview(id) }
+            }
+            .disabled(model.isTutorial || model.selectedReviewID == nil)
             Divider()
             Button("Getting Started", action: onboarding.showWelcome)
             Button("Try Sample Review", action: onboarding.startTutorial)

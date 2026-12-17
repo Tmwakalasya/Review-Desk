@@ -75,6 +75,81 @@ extension DiffParser {
         }?.id
     }
 
+    static func anchorRowIndex(side: Side?, line: Int64, endLine: Int64?, rows: [DiffRow]) -> Int? {
+        if let endLine, endLine > line, let endRow = rowIndex(side: side, line: endLine, rows: rows) {
+            return endRow
+        }
+        return rowIndex(side: side, line: line, rows: rows)
+    }
+
+    static func lineRangeLabel(line: Int64, endLine: Int64?, side: Side?) -> String {
+        let span: String
+        if let endLine, endLine > line {
+            span = "Lines \(line)–\(endLine)"
+        } else {
+            span = "Line \(line)"
+        }
+        return side == .old ? "\(span) · base version" : span
+    }
+
+    static func matchingRowIDs(query: String, in rows: [DiffRow]) -> [Int] {
+        guard !query.isEmpty else { return [] }
+        return rows.compactMap { row in
+            guard [.context, .added, .removed].contains(row.kind) else { return nil }
+            return row.text.range(of: query, options: .caseInsensitive) != nil ? row.id : nil
+        }
+    }
+
+    static func nextHunkID(in rows: [DiffRow], current: Int?, delta: Int) -> Int? {
+        let hunks = rows.filter { $0.kind == .hunk }.map(\.id)
+        guard !hunks.isEmpty else { return nil }
+        guard delta != 0 else {
+            return current.flatMap { hunks.contains($0) ? $0 : nil } ?? hunks.first
+        }
+        guard let current, let index = hunks.firstIndex(of: current) else {
+            return delta > 0 ? hunks.first : hunks.last
+        }
+        let count = hunks.count
+        let nextIndex = ((index + delta) % count + count) % count
+        return hunks[nextIndex]
+    }
+
+    private static let lockfileNames: Set<String> = [
+        "cargo.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "package.resolved",
+        "podfile.lock",
+        "poetry.lock",
+        "uv.lock",
+        "composer.lock",
+        "gemfile.lock",
+        "go.sum",
+    ]
+
+    private static let generatedSuffixes: [String] = [
+        ".min.js",
+        ".min.css",
+        ".pb.go",
+        ".g.dart",
+    ]
+
+    static func isGeneratedOrLockfile(_ path: String) -> Bool {
+        let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+        guard !name.isEmpty else { return false }
+        if lockfileNames.contains(name) { return true }
+        if generatedSuffixes.contains(where: { name.hasSuffix($0) && name.count > $0.count }) {
+            return true
+        }
+        if let range = name.range(of: ".generated."),
+           range.lowerBound > name.startIndex,
+           range.upperBound < name.endIndex {
+            return true
+        }
+        return false
+    }
+
     private static func sourceLines(_ text: String) -> [String] {
         guard !text.isEmpty else { return [] }
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")

@@ -6,7 +6,7 @@ import * as transforms from "../dist/transform.js";
 
 // Exercise the shipped controller with a tiny DOM and a controllable bridge.
 // No production test hooks or browser dependencies are needed.
-function controller(bridge) {
+function controller(bridge, options = {}) {
   const nodes = new Map();
   class Element {
     children = []; value = ""; textContent = ""; listeners = {}; style = {};
@@ -27,12 +27,13 @@ function controller(bridge) {
     createElement(tag) { return new Element(tag); }, createTextNode(value) { return String(value); },
     addEventListener() {}, activeElement: undefined,
   };
+  const confirm = options.confirm ?? (() => true);
   const context = vm.createContext({ ...transforms, document, HTMLTextAreaElement: Element, HTMLInputElement: Element,
-    window: { __TAURI__: { core: { invoke: bridge } } }, localStorage: { getItem() { return null; }, setItem() {} },
+    window: { __TAURI__: { core: { invoke: bridge } }, confirm }, localStorage: { getItem() { return null; }, setItem() {} },
     navigator: {}, performance: { now: () => Date.now() }, setInterval() {}, console });
   const source = fs.readFileSync(new URL("../dist/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/, "").replace(/^void refresh\(\);$/m, "");
-  vm.runInContext(source + "\nglobalThis.api = {state, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteComment, toggleViewed, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate};", context);
+  vm.runInContext(source + "\nglobalThis.api = {state, expandedGeneratedFiles, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate};", context);
   return { ...context.api, nodes, Element };
 }
 function fixture(id = 1, number = 1) {
@@ -408,4 +409,236 @@ test("closeReview and v0.7.0 digest, attention, and evidence sections render cle
   assert.ok(calls.some(([cmd, args]) => cmd === "close_review" && args.id === 1));
   const afterClose = JSON.stringify(c.nodes.get("review-pane"));
   assert.equal(afterClose.includes("Close review"), false);
+});
+
+test("renderList displays compact diffstats and viewed counts only when non-zero", () => {
+  const c = controller(() => {});
+  c.state.reviews = [
+    { id: 1, title: "Full stats", repoRoot: "/repo/alpha", status: "needs_review", rounds: 2, files: 5, viewedFiles: 2, addedLines: 42, removedLines: 7 },
+    { id: 2, title: "Lines only", repoRoot: "/repo/beta", status: "needs_review", rounds: 1, files: 3, viewedFiles: 0, addedLines: 10, removedLines: 0 },
+    { id: 3, title: "Empty stats", repoRoot: "/repo/gamma", status: "approved", rounds: 1, files: 2, viewedFiles: 0, addedLines: 0, removedLines: 0 },
+    { id: 4, title: "Viewed only", repoRoot: "/repo/delta", status: "approved", rounds: 1, files: 2, viewedFiles: 1, addedLines: 0, removedLines: 0 },
+  ];
+  c.renderList();
+  const buttons = findAll(c.nodes.get("review-list"), n => n.className.startsWith("review-button"));
+  assert.equal(buttons.length, 4);
+
+  const textOf = node => (typeof node === "string" ? node : (node.children ?? []).map(textOf).join(""));
+  assert.ok(textOf(buttons[0]).includes("+42 −7 · 2/5 viewed"));
+  assert.ok(textOf(buttons[1]).includes("+10 −0"));
+  assert.equal(textOf(buttons[1]).includes("viewed"), false);
+  assert.equal(findAll(buttons[2], n => n.className.includes("review-stats")).length, 0);
+  assert.ok(textOf(buttons[3]).includes("1/2 viewed"));
+  assert.equal(textOf(buttons[3]).includes("+0"), false);
+});
+
+test("Shift-click extends range comments without losing draft body, highlights range rows, and sends end_line", async () => {
+  const calls = [];
+  const patch = "@@ -10,4 +20,4 @@\n ctx1\n-old1\n-old2\n+new1\n+new2\n ctx2\n";
+  const c = controller((command, args) => {
+    calls.push([command, args]);
+    if (command === "load_review") return Promise.resolve(fixture().review);
+    if (command === "load_round") {
+      return Promise.resolve({
+        info: { id: 1, number: 1 },
+        files: [{ path: "file", change: "modified", patch, viewed: false }],
+        comments: [{ id: 99, path: "file", line: 20, end_line: 22, side: "new", body: "Check range", created_at: 1 }],
+      });
+    }
+    return Promise.resolve({ id: 99 });
+  });
+  const data = fixture();
+  data.round.files[0].patch = patch;
+  install(c, data);
+  c.state.diffMode = "unified";
+  c.renderDiff();
+
+  const unifiedRows = () => findAll(c.nodes.get("diff-pane"), n => n.className.startsWith("diff-row ") && n.tag === "button");
+  // Rows: [0] ctx1 (new 20), [1] old1 (old 11), [2] old2 (old 12), [3] new1 (new 21), [4] new2 (new 22), [5] ctx2 (new 23)
+  unifiedRows()[3].dispatch("pointerup", { button: 0 });
+  assert.deepEqual({ ...c.state.draft }, { body: "", path: "file", line: 21, side: "new" });
+  c.state.draft.body = "Check range";
+
+  // Shift-click forward to line 23 preserves body and highlights lines 21..=23.
+  unifiedRows()[5].dispatch("pointerup", { button: 0, shiftKey: true });
+  assert.deepEqual({ ...c.state.draft }, { body: "Check range", path: "file", line: 21, endLine: 23, side: "new" });
+  assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Comment on file:21-23 (current)"));
+  const highlighted = unifiedRows().map(row => row.className.includes("in-range"));
+  assert.deepEqual(highlighted, [false, false, false, true, true, true]);
+  assert.equal(unifiedRows()[4].style.background, "var(--accent-soft)");
+
+  // Shift-clicking opposite side with draft text is blocked without discarding draft.
+  unifiedRows()[1].dispatch("pointerup", { button: 0, shiftKey: true });
+  assert.equal(c.state.draft.body, "Check range");
+  assert.equal(c.state.draft.line, 21);
+  assert.equal(c.state.draft.endLine, 23);
+
+  // Shift-clicking line 21 collapses range back to single line, then upward Shift-click to 20 normalizes 20..21.
+  unifiedRows()[3].dispatch("pointerup", { button: 0, shiftKey: true });
+  assert.equal(c.state.draft.line, 21);
+  assert.equal(c.state.draft.endLine, undefined);
+  assert.equal(c.state.draft.body, "Check range");
+
+  unifiedRows()[0].dispatch("pointerup", { button: 0, shiftKey: true });
+  assert.deepEqual({ ...c.state.draft }, { body: "Check range", path: "file", line: 20, endLine: 21, side: "new" });
+
+  // Submitting passes end_line and anchors returned range comment at endLine (22) with range label.
+  await c.submitComment();
+  const addCall = calls.find(([cmd]) => cmd === "add_comment");
+  assert.ok(addCall);
+  assert.equal(addCall[1].line, 20);
+  assert.equal(addCall[1].end_line, 21);
+  assert.equal(addCall[1].side, "new");
+  assert.equal(addCall[1].body, "Check range");
+
+  const diffSerialized = JSON.stringify(c.nodes.get("diff-pane"));
+  assert.equal(diffSerialized.split("Check range").length - 1, 1);
+  assert.ok(diffSerialized.includes("file:20-22 (current)"));
+
+  // Side-by-side mode: Shift-click on left column highlights old range only and anchors range comment on right endLine.
+  c.state.diffMode = "side-by-side";
+  c.renderDiff();
+  const sideSerialized = JSON.stringify(c.nodes.get("diff-pane"));
+  assert.equal(sideSerialized.split("Check range").length - 1, 1);
+  assert.ok(sideSerialized.includes("file:20-22 (current)"));
+
+  const sideButtons = () => findAll(c.nodes.get("diff-pane"), n => n.className.startsWith("side-line"));
+  // Pair 0: [0] left ctx1 (old 10), [1] right ctx1 (new 20)
+  // Pair 1: [2] left old1 (old 11), [3] right new1 (new 21)
+  // Pair 2: [4] left old2 (old 12), [5] right new2 (new 22)
+  sideButtons()[0].dispatch("pointerup", { button: 0 });
+  c.state.draft.body = "Base range";
+  sideButtons()[4].dispatch("pointerup", { button: 0, shiftKey: true });
+  assert.deepEqual({ ...c.state.draft }, { body: "Base range", path: "file", line: 10, endLine: 12, side: "old" });
+  assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Comment on file:10-12 (base)"));
+  assert.deepEqual(
+    sideButtons().slice(0, 6).map(btn => btn.className.includes("in-range")),
+    [true, false, true, false, true, false],
+  );
+});
+
+test("generated and lockfiles collapse behind a Show diff banner and expand per file", () => {
+  const c = controller(() => {});
+  const data = fixture();
+  data.round.files = [
+    { path: "Cargo.lock", change: "modified", patch: "@@ -1,1 +1,1 @@\n-old = 1\n+new = 2\n", viewed: false },
+    { path: "dist/app.min.js", change: "modified", patch: "@@ -1,1 +1,1 @@\n-a\n+b\n", viewed: false },
+    { path: "src/main.rs", change: "modified", patch: "@@ -1,1 +1,1 @@\n-fn a() {}\n+fn b() {}\n", viewed: false },
+  ];
+  install(c, data);
+
+  c.state.selectedFile = "Cargo.lock";
+  c.renderDiff();
+  assert.equal(findAll(c.nodes.get("diff-pane"), n => n.className === "patch").length, 0);
+  const showButton = findAll(c.nodes.get("diff-pane"), n => n.tag === "button" && n.children.join("") === "Show diff")[0];
+  assert.ok(showButton);
+
+  // Expanding Cargo.lock reveals its diff without expanding other generated files.
+  showButton.onclick();
+  assert.equal(c.expandedGeneratedFiles.has("Cargo.lock"), true);
+  assert.equal(findAll(c.nodes.get("diff-pane"), n => n.className === "patch").length, 1);
+
+  c.state.selectedFile = "dist/app.min.js";
+  c.renderDiff();
+  assert.equal(findAll(c.nodes.get("diff-pane"), n => n.className === "patch").length, 0);
+  assert.equal(findAll(c.nodes.get("diff-pane"), n => n.className.includes("generated-collapsed")).length, 1);
+
+  // Normal source files render expanded immediately.
+  c.state.selectedFile = "src/main.rs";
+  c.renderDiff();
+  assert.equal(findAll(c.nodes.get("diff-pane"), n => n.className === "patch").length, 1);
+});
+
+test("deleteReview confirms, guards concurrent writes, excludes tutorial mode, and clears selection", async () => {
+  let confirmResult = false;
+  let confirmCalls = 0;
+  let resolveDelete;
+  const calls = [];
+  let remaining = [
+    { id: 1, title: "Review", repo_root: "/repo", status: "needs_review", rounds: 1, files: 1 },
+    { id: 2, title: "Second", repo_root: "/repo", status: "needs_review", rounds: 1, files: 1 },
+  ];
+  const c = controller(
+    (command, args) => {
+      calls.push([command, args]);
+      if (command === "delete_review") {
+        remaining = remaining.filter(r => r.id !== args.id);
+        return new Promise(done => { resolveDelete = done; });
+      }
+      if (command === "list_reviews") return Promise.resolve(remaining);
+      return Promise.resolve({});
+    },
+    { confirm: () => { confirmCalls += 1; return confirmResult; } },
+  );
+  install(c);
+  c.state.reviews = [
+    { id: 1, title: "Review", repoRoot: "/repo", status: "needs_review", rounds: 1, files: 1 },
+    { id: 2, title: "Second", repoRoot: "/repo", status: "needs_review", rounds: 1, files: 1 },
+  ];
+  c.expandedGeneratedFiles.add("Cargo.lock");
+
+  // Tutorial mode never renders Delete review or executes deleteReview.
+  c.state.page = "tutorial";
+  c.renderDetails();
+  assert.equal(JSON.stringify(c.nodes.get("review-pane")).includes("Delete review"), false);
+  confirmResult = true;
+  await c.deleteReview();
+  assert.equal(confirmCalls, 0);
+  assert.equal(calls.length, 0);
+
+  // Desk mode renders Delete review; cancelling confirm leaves selection untouched.
+  c.state.page = "desk";
+  c.renderDetails();
+  assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Delete review"));
+  confirmResult = false;
+  await c.deleteReview();
+  assert.equal(confirmCalls, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(c.state.selectedId, 1);
+
+  // Confirming invokes delete_review (human-only, no tutorial flag), blocks concurrent writes, and clears selection.
+  confirmResult = true;
+  const deleting = c.deleteReview();
+  await c.deleteReview();
+  await c.refresh();
+  assert.equal(calls.filter(([cmd]) => cmd === "delete_review").length, 1);
+  assert.equal(calls[0][0], "delete_review");
+  assert.deepEqual({ ...calls[0][1] }, { id: 1 });
+
+  resolveDelete({ deleted_reviews: 1, remaining_reviews: 0 });
+  await deleting;
+  assert.equal(c.state.selectedId, undefined);
+  assert.equal(c.state.review, undefined);
+  assert.equal(c.state.round, undefined);
+  assert.equal(c.state.selectedFile, undefined);
+  assert.equal(c.expandedGeneratedFiles.size, 0);
+  assert.deepEqual(c.state.reviews.map(r => r.id), [2]);
+  assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Select a review"));
+  assert.ok(JSON.stringify(c.nodes.get("diff-pane")).includes("Select a file"));
+});
+
+test("deleteReview retains selection when backend rejects and renders welcome when last review is deleted", async () => {
+  let rejectDelete = true;
+  const c = controller(
+    (command) => {
+      if (command === "delete_review") {
+        return rejectDelete ? Promise.reject(new Error("delete failed")) : Promise.resolve({ deleted_reviews: 1 });
+      }
+      if (command === "list_reviews") return Promise.resolve([]);
+      return Promise.resolve({});
+    },
+    { confirm: () => true },
+  );
+  install(c);
+  c.state.reviews = [{ id: 1, title: "Only review", repoRoot: "/repo", status: "needs_review", rounds: 1, files: 1 }];
+
+  await c.deleteReview();
+  assert.equal(c.state.selectedId, 1);
+  assert.equal(c.nodes.get("error").hidden, false);
+
+  rejectDelete = false;
+  await c.deleteReview();
+  assert.equal(c.state.selectedId, undefined);
+  assert.equal(c.state.reviews.length, 0);
+  assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Welcome to Review Desk"));
 });

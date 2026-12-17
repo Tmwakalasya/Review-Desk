@@ -29,7 +29,7 @@ For reviewers
   list [--all]                 Open reviews (--all includes approved and closed)
   show ID [--round N] [--diff] A review, its files and comments
   interdiff ID [--round N]     What changed since the previous round
-  comment ID [--round N] [--file PATH [--line N | --old-line N]] TEXT
+  comment ID [--round N] [--file PATH [--line N | --old-line N] [--end-line M]] TEXT
                                Comment on the round you read
   request-changes ID [--round N] [NOTE]
                                Send the comments back to the agent
@@ -160,7 +160,7 @@ fn run() -> Result<u8> {
             "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
             "comment" => comment(&Args::parse(
                 rest,
-                &["--round", "--file", "--line", "--old-line"],
+                &["--round", "--file", "--line", "--old-line", "--end-line"],
                 &[],
             )?)?,
             "request-changes" => decide(
@@ -703,11 +703,17 @@ fn show(args: &Args) -> Result<()> {
     if !round.comments.is_empty() {
         println!("\nComments ({})", round.comments.len());
         for comment in &round.comments {
-            let place = match (&comment.path, comment.line, comment.side) {
-                (None, _, _) => "General".to_owned(),
-                (Some(path), None, _) => path.clone(),
-                (Some(path), Some(line), Some(Side::Old)) => format!("{path}:{line} (base)"),
-                (Some(path), Some(line), _) => format!("{path}:{line}"),
+            let place = match (&comment.path, comment.line, comment.end_line, comment.side) {
+                (None, _, _, _) => "General".to_owned(),
+                (Some(path), None, _, _) => path.clone(),
+                (Some(path), Some(start), Some(end), Some(Side::Old)) if end > start => {
+                    format!("{path}:{start}-{end} (base)")
+                }
+                (Some(path), Some(start), Some(end), _) if end > start => {
+                    format!("{path}:{start}-{end}")
+                }
+                (Some(path), Some(line), _, Some(Side::Old)) => format!("{path}:{line} (base)"),
+                (Some(path), Some(line), _, _) => format!("{path}:{line}"),
             };
             println!("  {place}\n{}", indent(&indent(&comment.body)));
         }
@@ -808,7 +814,8 @@ fn round_to_write(store: &Store, id: i64, given: Option<i64>) -> Result<i64> {
 }
 
 fn comment(args: &Args) -> Result<()> {
-    let usage = "comment ID [--round N] [--file PATH [--line N | --old-line N]] TEXT";
+    let usage =
+        "comment ID [--round N] [--file PATH [--line N | --old-line N] [--end-line M]] TEXT";
     let (id, body) = args.id_and_text(usage)?;
     let line = match (
         number("--line", args.one("--line")?)?,
@@ -819,6 +826,7 @@ fn comment(args: &Args) -> Result<()> {
         (None, Some(line)) => Some((line, Side::Old)),
         (None, None) => None,
     };
+    let end_line = number("--end-line", args.one("--end-line")?)?;
     let path = args.one("--file")?;
     let mut store = Store::open_default()?;
     let round = round_to_write(&store, id, number("--round", args.one("--round")?)?)?;
@@ -828,13 +836,15 @@ fn comment(args: &Args) -> Result<()> {
         &NewComment {
             path,
             line,
+            end_line,
             body: &body,
         },
     )?;
-    let place = match (path, line) {
-        (None, _) => "the change".to_owned(),
-        (Some(path), None) => path.to_owned(),
-        (Some(path), Some((line, _))) => format!("{path}:{line}"),
+    let place = match (path, line, end_line) {
+        (None, _, _) => "the change".to_owned(),
+        (Some(path), None, _) => path.to_owned(),
+        (Some(path), Some((start, _)), Some(end)) if end > start => format!("{path}:{start}-{end}"),
+        (Some(path), Some((start, _)), _) => format!("{path}:{start}"),
     };
     println!("Comment added to round {round} of review #{id} on {place}.");
     Ok(())

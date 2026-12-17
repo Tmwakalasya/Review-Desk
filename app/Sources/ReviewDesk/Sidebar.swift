@@ -25,7 +25,17 @@ struct Sidebar: View {
             ForEach(groups, id: \.0) { title, reviews in
                 Section {
                     ForEach(reviews) { review in
-                        ReviewRow(review: review).tag(review.id)
+                        if model.isTutorial {
+                            ReviewRow(review: review).tag(review.id)
+                        } else {
+                            ReviewRow(review: review)
+                                .tag(review.id)
+                                .contextMenu {
+                                    Button("Delete Review…", role: .destructive) {
+                                        model.requestDeleteReview(review.id)
+                                    }
+                                }
+                        }
                     }
                 } header: {
                     HStack {
@@ -86,10 +96,44 @@ struct ReviewRow: View {
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Text(meta)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(meta)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if review.addedLines > 0 || review.removedLines > 0 {
+                        Spacer(minLength: 4)
+                        HStack(spacing: 4) {
+                            Text("+\(review.addedLines)")
+                                .foregroundStyle(review.addedLines == 0 ? Theme.tertiary : Theme.green)
+                            Text("−\(review.removedLines)")
+                                .foregroundStyle(review.removedLines == 0 ? Theme.tertiary : Theme.red)
+                        }
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .fixedSize()
+                    }
+                }
+                if review.files > 0 && review.status == .needsReview && review.viewedFiles > 0 {
+                    let viewed = min(review.viewedFiles, review.files)
+                    let fraction = Double(viewed) / Double(review.files)
+                    HStack(spacing: 6) {
+                        GeometryReader { bar in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.rule)
+                                Capsule()
+                                    .fill(viewed == review.files ? Theme.green : Theme.accent)
+                                    .frame(width: max(4, bar.size.width * fraction))
+                            }
+                        }
+                        .frame(height: 3)
+                        Text("\(viewed)/\(review.files) viewed")
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(viewed == review.files ? Theme.green : Theme.tertiary)
+                            .fixedSize()
+                    }
+                    .padding(.top, 2)
+                }
             }
         }
         .padding(.vertical, 3)

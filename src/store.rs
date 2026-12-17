@@ -23,7 +23,8 @@ pub const SCHEMA_VERSION: i64 = 1 + MIGRATIONS.len() as i64;
 /// migration that has shipped: people's databases were built from them.
 /// Each migration runs inside the upgrade transaction with foreign keys on, so
 /// prefer `ALTER TABLE … ADD COLUMN` and new tables to rebuilding a table.
-const MIGRATIONS: &[&str] = &[
+#[doc(hidden)]
+pub const MIGRATIONS: &[&str] = &[
     // 2 (0.6): the agent session that submitted each round, from
     // `REVIEW_DESK_SESSION`, so a Claude Code Stop hook can hold that session
     // until its review is decided.
@@ -66,6 +67,8 @@ const MIGRATIONS: &[&str] = &[
         platform TEXT NOT NULL
     );
     CREATE INDEX metrics_events_by_time ON metrics_events(occurred_at);",
+    // 6: multi-line range comments (optional inclusive end line on the same side).
+    "ALTER TABLE comments ADD COLUMN end_line INTEGER;",
 ];
 
 /// Version 1, exactly as released in 0.2. Frozen; see `MIGRATIONS`.
@@ -236,6 +239,8 @@ pub struct NewComment<'a> {
     pub path: Option<&'a str>,
     /// A 1-based line, on the given side of `path`.
     pub line: Option<(i64, Side)>,
+    /// Optional inclusive 1-based end line on the same side as `line`.
+    pub end_line: Option<i64>,
     pub body: &'a str,
 }
 
@@ -357,6 +362,7 @@ pub struct Comment {
     pub id: i64,
     pub path: Option<String>,
     pub line: Option<i64>,
+    pub end_line: Option<i64>,
     pub side: Option<Side>,
     pub body: String,
     pub created_at: i64,
@@ -371,6 +377,9 @@ pub struct ReviewSummary {
     pub status: Status,
     pub rounds: i64,
     pub files: i64,
+    pub viewed_files: i64,
+    pub added_lines: i64,
+    pub removed_lines: i64,
     pub updated_at: i64,
 }
 
@@ -732,31 +741,30 @@ impl Store {
             "SELECT r.id, r.title, r.repo_root, r.agent, r.updated_at, r.closed_at,
                     (SELECT COUNT(*) FROM rounds x WHERE x.review_id = r.id),
                     latest.verdict,
-                    (SELECT COUNT(*) FROM round_files f WHERE f.round_id = latest.id)
+                    f.id,
+                    f.viewed,
+                    f.patch
              FROM reviews r
              JOIN rounds latest ON latest.review_id = r.id
               AND latest.number = (SELECT MAX(number) FROM rounds y WHERE y.review_id = r.id)
-             ORDER BY r.updated_at DESC, r.id DESC",
+             LEFT JOIN round_files f ON f.round_id = latest.id
+             WHERE (?1 != 0 OR (r.closed_at IS NULL AND latest.verdict IS DISTINCT FROM 'approved'))
+             ORDER BY r.updated_at DESC, r.id DESC, f.position ASC",
         )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?),
-                (
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                ),
-            ))
-        })?;
-        let mut reviews = Vec::new();
-        for row in rows {
-            let ((id, title, repo_root, agent), (updated_at, closed_at, rounds, verdict, files)) =
-                row?;
-            let parsed_verdict = Verdict::parse(verdict)?;
-            let status = Status::derive(closed_at, parsed_verdict);
-            if include_done || matches!(status, Status::NeedsReview | Status::ChangesRequested) {
+        let mut rows = statement.query([include_done])?;
+        let mut reviews: Vec<ReviewSummary> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            if reviews.last().is_none_or(|last| last.id != id) {
+                let title: String = row.get(1)?;
+                let repo_root: String = row.get(2)?;
+                let agent: Option<String> = row.get(3)?;
+                let updated_at: i64 = row.get(4)?;
+                let closed_at: Option<i64> = row.get(5)?;
+                let rounds: i64 = row.get(6)?;
+                let verdict: Option<String> = row.get(7)?;
+                let parsed_verdict = Verdict::parse(verdict)?;
+                let status = Status::derive(closed_at, parsed_verdict);
                 reviews.push(ReviewSummary {
                     id,
                     title,
@@ -764,9 +772,25 @@ impl Store {
                     agent,
                     status,
                     rounds,
-                    files,
+                    files: 0,
+                    viewed_files: 0,
+                    added_lines: 0,
+                    removed_lines: 0,
                     updated_at,
                 });
+            }
+            if let Some(summary) = reviews.last_mut()
+                && row.get::<_, Option<i64>>(8)?.is_some()
+            {
+                summary.files += 1;
+                if row.get::<_, i64>(9)? != 0 {
+                    summary.viewed_files += 1;
+                }
+                if let Some(patch) = row.get_ref(10)?.as_str_or_null()? {
+                    let (added, removed) = snapshot::patch_line_stats(patch);
+                    summary.added_lines += added as i64;
+                    summary.removed_lines += removed as i64;
+                }
             }
         }
         Ok(reviews)
@@ -926,6 +950,10 @@ impl Store {
         let review = load_review(&tx, review_id)?;
         let round = round_on_screen(&review, round)?;
         undecided(review_id, round)?;
+        if comment.end_line.is_some() && comment.line.is_none() {
+            return Err("An end line requires a starting --line or --old-line.".into());
+        }
+        let mut end_line = None;
         if let Some(path) = comment.path {
             let files = load_files(&tx, round.id)?;
             let file = files
@@ -956,6 +984,23 @@ impl Store {
                     )
                     .into());
                 }
+                if let Some(end) = comment.end_line {
+                    if end < line {
+                        return Err(format!(
+                            "End line {end} must be at or after start line {line}."
+                        )
+                        .into());
+                    }
+                    if end > count {
+                        return Err(format!(
+                            "End line {end} is outside the {version} version of {path}, which has {count} lines."
+                        )
+                        .into());
+                    }
+                    if end > line {
+                        end_line = Some(end);
+                    }
+                }
             }
         } else if comment.line.is_some() {
             return Err("A line comment needs a file.".into());
@@ -963,11 +1008,22 @@ impl Store {
         let (line, side) = comment.line.map_or((None, None), |(line, side)| {
             (Some(line), Some(side.as_str()))
         });
-        tx.execute(
-            "INSERT INTO comments (round_id, path, line, side, body, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![round.id, comment.path, line, side, body, now],
-        )?;
+        if has_column(&tx, "comments", "end_line")? {
+            tx.execute(
+                "INSERT INTO comments (round_id, path, line, end_line, side, body, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![round.id, comment.path, line, end_line, side, body, now],
+            )?;
+        } else {
+            if end_line.is_some() {
+                return Err("Multi-line range comments require schema version 6.".into());
+            }
+            tx.execute(
+                "INSERT INTO comments (round_id, path, line, side, body, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![round.id, comment.path, line, side, body, now],
+            )?;
+        }
         let id = tx.last_insert_rowid();
         touch(&tx, review_id, now)?;
         tx.commit()?;
@@ -1622,10 +1678,15 @@ fn load_files(conn: &Connection, round_id: i64) -> Result<Vec<RoundFile>> {
 }
 
 fn load_comments(conn: &Connection, round_id: i64) -> Result<Vec<Comment>> {
-    let mut statement = conn.prepare(
-        "SELECT id, path, line, side, body, created_at FROM comments
-         WHERE round_id = ?1 ORDER BY id",
-    )?;
+    let end_line = if has_column(conn, "comments", "end_line")? {
+        "end_line"
+    } else {
+        "NULL"
+    };
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, path, line, {end_line}, side, body, created_at FROM comments
+         WHERE round_id = ?1 ORDER BY id"
+    ))?;
     let rows = statement.query_map([round_id], |row| {
         Ok((
             row.get(0)?,
@@ -1634,15 +1695,17 @@ fn load_comments(conn: &Connection, round_id: i64) -> Result<Vec<Comment>> {
             row.get(3)?,
             row.get(4)?,
             row.get(5)?,
+            row.get(6)?,
         ))
     })?;
     let mut comments = Vec::new();
     for row in rows {
-        let (id, path, line, side, body, created_at) = row?;
+        let (id, path, line, end_line, side, body, created_at) = row?;
         comments.push(Comment {
             id,
             path,
             line,
+            end_line,
             side: Side::parse(side)?,
             body,
             created_at,

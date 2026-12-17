@@ -261,6 +261,31 @@ async fn agent_guide() -> Result<Value, String> {
     read(json!({ "op": "guide" })).await
 }
 
+fn comment_request(
+    id: i64,
+    round: i64,
+    path: Option<String>,
+    line: Option<i64>,
+    end_line: Option<i64>,
+    side: Option<review_desk::store::Side>,
+    body: String,
+) -> Value {
+    json!({
+        "op": "comment",
+        "id": id,
+        "round": round,
+        "path": path,
+        "line": line,
+        "end_line": end_line,
+        "side": side,
+        "body": body,
+    })
+}
+
+fn delete_review_request(id: i64) -> Value {
+    json!({ "op": "delete_review", "id": id })
+}
+
 #[tauri::command]
 async fn close_review(
     id: i64,
@@ -271,12 +296,19 @@ async fn close_review(
 }
 
 #[tauri::command]
+async fn delete_review(id: i64) -> Result<Value, String> {
+    let database = default_path().map_err(|error| error.to_string())?;
+    run_bridge(database, delete_review_request(id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 #[allow(clippy::too_many_arguments)]
 async fn add_comment(
     id: i64,
     round: i64,
     path: Option<String>,
     line: Option<i64>,
+    end_line: Option<i64>,
     side: Option<review_desk::store::Side>,
     body: String,
     tutorial: Option<bool>,
@@ -285,7 +317,7 @@ async fn add_comment(
     run_for_mode(
         tutorial,
         &state,
-        json!({ "op": "comment", "id": id, "round": round, "path": path, "line": line, "side": side, "body": body }),
+        comment_request(id, round, path, line, end_line, side, body),
     )
     .await
 }
@@ -356,6 +388,7 @@ fn main() {
             tutorial_end,
             agent_guide,
             close_review,
+            delete_review,
             add_comment,
             delete_comment,
             set_viewed,
@@ -514,5 +547,101 @@ mod tests {
             assert!(second_parent.is_dir());
         }
         assert!(!second_parent.exists());
+    }
+
+    #[test]
+    fn add_comment_with_end_line_and_delete_review_round_trip() {
+        use review_desk::snapshot::{Change, FileChange, Snapshot};
+        use review_desk::store::{NewReview, Side, Store};
+
+        let dir = TempDir::new("review-desk-tauri-v08");
+        let db = dir.0.join("reviews.db");
+        let mut store = Store::open(&db).unwrap();
+        let before = "line 1\nline 2\nline 3\nline 4\nline 5\n";
+        let after = "line 1\nupdated 2\nupdated 3\nupdated 4\nline 5\nline 6\n";
+        let patch = "@@ -1,5 +1,6 @@\n line 1\n-line 2\n-line 3\n-line 4\n+updated 2\n+updated 3\n+updated 4\n line 5\n+line 6\n";
+        let id = store
+            .create_review(
+                &NewReview {
+                    title: "Range and delete test",
+                    request: None,
+                    look_for: &[],
+                    agent: Some("codex"),
+                    summary: None,
+                    session: None,
+                },
+                &Snapshot {
+                    root: dir.0.display().to_string(),
+                    branch: Some("feat/v08".into()),
+                    head: None,
+                    base: "abc1234".into(),
+                    files: vec![FileChange {
+                        path: "src/lib.rs".into(),
+                        previous_path: None,
+                        change: Change::Modified,
+                        patch: Some(patch.into()),
+                        notice: None,
+                        before: Some(before.into()),
+                        after: Some(after.into()),
+                    }],
+                },
+            )
+            .unwrap();
+        drop(store);
+
+        let created = call_bridge(
+            &db,
+            &comment_request(
+                id,
+                1,
+                Some("src/lib.rs".into()),
+                Some(2),
+                Some(4),
+                Some(Side::New),
+                "Keep lines 2-4 concise.".into(),
+            ),
+        )
+        .unwrap();
+        assert!(created["id"].as_i64().unwrap() > 0);
+
+        let invalid = call_bridge(
+            &db,
+            &comment_request(
+                id,
+                1,
+                Some("src/lib.rs".into()),
+                Some(4),
+                Some(2),
+                Some(Side::New),
+                "Reversed range should be rejected.".into(),
+            ),
+        );
+        assert!(invalid.is_err());
+
+        let round = call_bridge(&db, &json!({ "op": "round", "id": id, "number": 1 })).unwrap();
+        let comments = round["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0]["line"], 2);
+        assert_eq!(comments[0]["end_line"], 4);
+        assert_eq!(comments[0]["side"], "new");
+        assert_eq!(comments[0]["body"], "Keep lines 2-4 concise.");
+
+        let listed = call_bridge(&db, &json!({ "op": "list", "all": true })).unwrap();
+        let summaries = listed.as_array().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0]["files"], 1);
+        assert_eq!(summaries[0]["viewed_files"], 0);
+        assert_eq!(summaries[0]["added_lines"], 4);
+        assert_eq!(summaries[0]["removed_lines"], 3);
+
+        let deleted = call_bridge(&db, &delete_review_request(id)).unwrap();
+        assert_eq!(deleted["deleted_reviews"], 1);
+        assert_eq!(deleted["deleted_comments"], 1);
+        assert_eq!(deleted["remaining_reviews"], 0);
+        assert_eq!(deleted["remaining_comments"], 0);
+
+        let listed_after = call_bridge(&db, &json!({ "op": "list", "all": true })).unwrap();
+        assert!(listed_after.as_array().unwrap().is_empty());
+        assert!(call_bridge(&db, &json!({ "op": "review", "id": id })).is_err());
     }
 }
