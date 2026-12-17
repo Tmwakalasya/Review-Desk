@@ -642,3 +642,28 @@ test("deleteReview retains selection when backend rejects and renders welcome wh
   assert.equal(c.state.reviews.length, 0);
   assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Welcome to Review Desk"));
 });
+
+test("diff search and hunk controls navigate and wrap in both display modes", () => {
+  for (const mode of ["unified", "side-by-side"]) {
+    const c = controller(() => {}); install(c);
+    c.state.diffMode = mode;
+    c.state.round.files[0].patch = "@@ -1 +1 @@\n-old\n+new";
+    c.renderDiff();
+    const root = c.nodes.get("diff-pane");
+    const search = findAll(root, n => n.placeholder === "Search diff")[0];
+    const rows = ["first needle", "second needle"].map(textContent => ({
+      textContent, style: { backgroundColor: "draft" }, focus() { assert.fail("search must retain keyboard focus"); }, scrollIntoView() { this.visits = (this.visits ?? 0) + 1; }
+    }));
+    root.querySelectorAll = () => rows;
+    search.value = "NEEDLE"; search.oninput();
+    assert.ok(rows.every(row => row.style.outline));
+    search.onkeydown({ key: "Enter", shiftKey: true, preventDefault() {} });
+    assert.equal(rows[1].visits, 1);
+    search.onkeydown({ key: "Enter", shiftKey: false, preventDefault() {} });
+    assert.equal(rows[0].visits, 1);
+    const previous = findAll(root, n => n.children?.includes("Previous hunk"))[0];
+    previous.onclick(); assert.equal(rows[1].visits, 2);
+    search.value = ""; search.oninput();
+    assert.ok(rows.every(row => row.style.outline === "" && row.style.backgroundColor === "draft"));
+  }
+});

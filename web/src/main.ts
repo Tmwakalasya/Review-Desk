@@ -921,6 +921,45 @@ function renderDiff(): void {
     modes.append(button);
   }
   header.append(modes);
+  const search = el("input");
+  search.type = "search";
+  search.placeholder = "Search diff";
+  search.setAttribute("aria-label", "Search diff");
+  const count = withText("span", "", "");
+  let matchIndex = -1;
+  let hunkIndex = -1;
+  const matches = (): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>(".diff-row:not(.hunk), .side-line"))
+    .filter(node => search.value.length > 0 && (node.textContent ?? "").toLocaleLowerCase().includes(search.value.toLocaleLowerCase()));
+  const jumpMatch = (direction: number): void => {
+    const rows = matches();
+    if (!rows.length) { count.textContent = "0 matches"; return; }
+    matchIndex = (matchIndex < 0 ? (direction > 0 ? 0 : rows.length - 1) : (matchIndex + direction + rows.length) % rows.length);
+    rows[matchIndex].scrollIntoView({ block: "center" });
+    count.textContent = `${matchIndex + 1} of ${rows.length} matching lines`;
+  };
+  search.oninput = () => {
+    matchIndex = -1;
+    for (const row of Array.from(root.querySelectorAll<HTMLElement>(".diff-row, .side-line"))) row.style.outline = "";
+    const rows = matches();
+    for (const row of rows) row.style.outline = "2px solid #d99b00";
+    count.textContent = search.value ? `${rows.length} matching lines` : "";
+  };
+  search.onkeydown = event => {
+    if (event.key === "Enter") { event.preventDefault(); jumpMatch(event.shiftKey ? -1 : 1); }
+  };
+  header.append(search, count);
+  for (const [label, direction] of [["Previous match", -1], ["Next match", 1], ["Previous hunk", -1], ["Next hunk", 1]] as const) {
+    const button = withText("button", "secondary-button", label);
+    button.type = "button";
+    button.onclick = () => {
+      if (label.endsWith("match")) { jumpMatch(direction); return; }
+      const hunks = Array.from(root.querySelectorAll<HTMLElement>(".hunk, .side-hunk"));
+      if (!hunks.length) return;
+      hunkIndex = (hunkIndex < 0 ? (direction > 0 ? 0 : hunks.length - 1) : (hunkIndex + direction + hunks.length) % hunks.length);
+      hunks[hunkIndex].scrollIntoView({ block: "center" });
+    };
+    header.append(button);
+  }
   const copy = withText("button", "secondary-button", "Copy path");
   copy.type = "button";
   copy.onclick = () => { void navigator.clipboard?.writeText(path); };
