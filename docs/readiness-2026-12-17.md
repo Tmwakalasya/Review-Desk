@@ -11,7 +11,7 @@ The readiness branch starts from dev and merges released main changes. Neither i
 - Frontend dependency versions are locked and CI uses npm ci.
 - Windows native installer and WebView2 behavior require fresh Windows verification.
 - Signing, update behavior, installation, uninstall preservation and ARM64 acceptance remain open.
-- All 42 native Mac tests pass. Independent QA re-review is pending.
+- All 42 native Mac tests pass. Independent QA returned APPROVE.
 
 ## Remaining Windows acceptance
 
