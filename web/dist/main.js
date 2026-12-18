@@ -578,7 +578,7 @@ function renderDetails() {
     if (!review || !round) {
         lastRenderedView = "empty-desk";
         lastRenderedDetailKey = undefined;
-        root.append(withText("div", "empty", state.loading ? "Loading…" : "Select a review"));
+        root.append(withText("div", "empty", "Select a review"));
         return;
     }
     lastRenderedView = "detail";
@@ -1234,3 +1234,17 @@ document.addEventListener("keydown", event => {
 });
 void refresh();
 setInterval(() => { void refresh(); }, 2000);
+// Keep onboarding available after the inbox contains reviews.
+const sampleButton = withText("button", "", "Try sample");
+sampleButton.type = "button";
+sampleButton.onclick = () => { if (!protectDraft())
+    void startTutorial(); };
+const setupButton = withText("button", "", "Set up project");
+setupButton.type = "button";
+setupButton.onclick = () => {
+    if (protectDraft())
+        return;
+    state.page = "setup";
+    renderSetup();
+};
+byId("desk-actions").append(sampleButton, setupButton);

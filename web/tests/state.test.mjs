@@ -667,3 +667,13 @@ test("diff search and hunk controls navigate and wrap in both display modes", ()
     assert.ok(rows.every(row => row.style.outline === "" && row.style.backgroundColor === "draft"));
   }
 });
+
+test("populated inbox has a neutral prompt and exposes onboarding", async () => {
+  const c = controller(() => Promise.resolve([{ id: 1, status: "needs_review", title: "Existing", repoRoot: "/repo", rounds: 1, files: 1 }]));
+  await c.refresh();
+  assert.equal(findAll(c.nodes.get("review-pane"), n => n.children?.includes("Loading…")).length, 0);
+  assert.equal(findAll(c.nodes.get("review-pane"), n => n.children?.includes("Select a review")).length, 1);
+  const actions = c.nodes.get("desk-actions");
+  assert.equal(findAll(actions, n => n.children?.includes("Try sample")).length, 1);
+  assert.equal(findAll(actions, n => n.children?.includes("Set up project")).length, 1);
+});
