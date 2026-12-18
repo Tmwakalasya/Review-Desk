@@ -10,10 +10,10 @@ The readiness branch starts from dev and merges released main changes. Neither i
 - Diff search now highlights matching lines, supports Enter and Shift+Enter, and provides previous/next controls. Hunk navigation supports both diff layouts.
 - Frontend dependency versions are locked and CI uses npm ci.
 - Windows ARM64 VM acceptance of the v0.8.0 x64 installer reached the installed app. The current-user NSIS install completed without elevation, existing reviews survived the upgrade, unified and side-by-side views rendered, diff search returned matches and Enter navigation moved through matches, and Mark viewed persisted in the UI.
-- The VM exposed two fixes now pushed in commit 2902a0f. A populated inbox could display a misleading Loading state during selection, and the three-column layout overflowed at the VM's effective width. The fix adds a neutral selection prompt, onboarding actions, and a responsive stacked layout. Hosted CI for that commit is still running.
+- The VM exposed two fixes now pushed in commit 2902a0f. A populated inbox could display a misleading Loading state during selection, and the three-column layout overflowed at the VM's effective width. The fix adds a neutral selection prompt, onboarding actions, and a responsive stacked layout. The hosted Windows installer workflow for the resulting artifact completed successfully; the local web suite is green (36 tests).
 - Windows native installer and WebView2 behavior require fresh Windows verification.
 - Signing, update behavior, installation, uninstall preservation and ARM64 acceptance remain open.
-- Restart persistence, stale-round rejection, comments and verdict actions, uninstall data preservation, and the post-fix visual retest were not completed in this pass.
+- Restart persistence, stale-round rejection, comments and verdict actions, uninstall data preservation, and the post-fix visual retest were not completed in this pass. The VM was left at the desktop with the latest ISO mounted, but the UTM input bridge became unavailable during the final retest.
 - All 42 native Mac tests pass. Independent QA returned APPROVE.
 
 ## Remaining Windows acceptance
