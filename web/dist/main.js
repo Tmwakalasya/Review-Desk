@@ -26,6 +26,7 @@ const state = {
     setupAgent: "codex",
 };
 let readGeneration = 0;
+let backgroundReadInFlight = false;
 let writing = false;
 let lastListFingerprint = "";
 let lastRoundFingerprint = "";
@@ -406,7 +407,15 @@ async function refresh() {
         if (listDataFingerprint() !== lastListFingerprint)
             renderList();
         if (state.selectedId) {
-            await loadReview(state.selectedId, true);
+            if (!backgroundReadInFlight) {
+                backgroundReadInFlight = true;
+                try {
+                    await loadReview(state.selectedId, true);
+                }
+                finally {
+                    backgroundReadInFlight = false;
+                }
+            }
         }
         else if (!reviews.length) {
             if (lastRenderedView !== "welcome")
