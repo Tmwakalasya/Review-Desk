@@ -124,7 +124,7 @@ jobs:
 
       - name: Install frontend tooling
         working-directory: web
-        run: npm install
+        run: npm ci
 
       - name: Type-check frontend
         working-directory: web

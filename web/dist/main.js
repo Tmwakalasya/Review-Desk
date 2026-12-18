@@ -26,6 +26,7 @@ const state = {
     setupAgent: "codex",
 };
 let readGeneration = 0;
+let backgroundReadInFlight = false;
 let writing = false;
 let lastListFingerprint = "";
 let lastRoundFingerprint = "";
@@ -406,7 +407,15 @@ async function refresh() {
         if (listDataFingerprint() !== lastListFingerprint)
             renderList();
         if (state.selectedId) {
-            await loadReview(state.selectedId, true);
+            if (!backgroundReadInFlight) {
+                backgroundReadInFlight = true;
+                try {
+                    await loadReview(state.selectedId, true);
+                }
+                finally {
+                    backgroundReadInFlight = false;
+                }
+            }
         }
         else if (!reviews.length) {
             if (lastRenderedView !== "welcome")
@@ -578,7 +587,7 @@ function renderDetails() {
     if (!review || !round) {
         lastRenderedView = "empty-desk";
         lastRenderedDetailKey = undefined;
-        root.append(withText("div", "empty", state.loading ? "Loading…" : "Select a review"));
+        root.append(withText("div", "empty", "Select a review"));
         return;
     }
     lastRenderedView = "detail";
@@ -974,6 +983,57 @@ function renderDiff() {
         modes.append(button);
     }
     header.append(modes);
+    const search = el("input");
+    search.type = "search";
+    search.placeholder = "Search diff";
+    search.setAttribute("aria-label", "Search diff");
+    const count = withText("span", "", "");
+    let matchIndex = -1;
+    let hunkIndex = -1;
+    const matches = () => Array.from(root.querySelectorAll(".diff-row:not(.hunk), .side-line"))
+        .filter(node => search.value.length > 0 && (node.textContent ?? "").toLocaleLowerCase().includes(search.value.toLocaleLowerCase()));
+    const jumpMatch = (direction) => {
+        const rows = matches();
+        if (!rows.length) {
+            count.textContent = "0 matches";
+            return;
+        }
+        matchIndex = (matchIndex < 0 ? (direction > 0 ? 0 : rows.length - 1) : (matchIndex + direction + rows.length) % rows.length);
+        rows[matchIndex].scrollIntoView({ block: "center" });
+        count.textContent = `${matchIndex + 1} of ${rows.length} matching lines`;
+    };
+    search.oninput = () => {
+        matchIndex = -1;
+        for (const row of Array.from(root.querySelectorAll(".diff-row, .side-line")))
+            row.style.outline = "";
+        const rows = matches();
+        for (const row of rows)
+            row.style.outline = "2px solid #d99b00";
+        count.textContent = search.value ? `${rows.length} matching lines` : "";
+    };
+    search.onkeydown = event => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            jumpMatch(event.shiftKey ? -1 : 1);
+        }
+    };
+    header.append(search, count);
+    for (const [label, direction] of [["Previous match", -1], ["Next match", 1], ["Previous hunk", -1], ["Next hunk", 1]]) {
+        const button = withText("button", "secondary-button", label);
+        button.type = "button";
+        button.onclick = () => {
+            if (label.endsWith("match")) {
+                jumpMatch(direction);
+                return;
+            }
+            const hunks = Array.from(root.querySelectorAll(".hunk, .side-hunk"));
+            if (!hunks.length)
+                return;
+            hunkIndex = (hunkIndex < 0 ? (direction > 0 ? 0 : hunks.length - 1) : (hunkIndex + direction + hunks.length) % hunks.length);
+            hunks[hunkIndex].scrollIntoView({ block: "center" });
+        };
+        header.append(button);
+    }
     const copy = withText("button", "secondary-button", "Copy path");
     copy.type = "button";
     copy.onclick = () => { void navigator.clipboard?.writeText(path); };
@@ -1183,3 +1243,17 @@ document.addEventListener("keydown", event => {
 });
 void refresh();
 setInterval(() => { void refresh(); }, 2000);
+// Keep onboarding available after the inbox contains reviews.
+const sampleButton = withText("button", "", "Try sample");
+sampleButton.type = "button";
+sampleButton.onclick = () => { if (!protectDraft())
+    void startTutorial(); };
+const setupButton = withText("button", "", "Set up project");
+setupButton.type = "button";
+setupButton.onclick = () => {
+    if (protectDraft())
+        return;
+    state.page = "setup";
+    renderSetup();
+};
+byId("desk-actions").append(sampleButton, setupButton);
