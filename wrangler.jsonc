@@ -1,0 +1,12 @@
+{
+  // Cloudflare Workers Static Assets configuration for review-desk.io
+  // Deploy with: npx wrangler deploy
+  // Or connect this repo in Cloudflare Pages with build output directory: docs
+  "name": "review-desk-site",
+  "compatibility_date": "2026-12-09",
+  "assets": {
+    "directory": "./docs",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}

@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   camelize,
+  extendDraftRange,
+  formatCommentRange,
   isCommentableDiffRow,
+  isGeneratedOrLockfile,
   matchesSideComment,
   matchesUnifiedComment,
   parsePatch,
@@ -152,4 +155,122 @@ test("side-by-side context comments match strictly their own column with zero du
   assert.equal(matchesSideComment(added, "right", { line: 21, side: "new" }), true);
   assert.equal(matchesSideComment(added, "right", { line: 21, side: "old" }), false);
   assert.equal(matchesSideComment(undefined, "left", { line: 11, side: "old" }), false);
+});
+
+test("isGeneratedOrLockfile matches lockfiles and generated artifacts across path styles", () => {
+  const collapsed = [
+    "Cargo.lock",
+    "crates/core/Cargo.lock",
+    "web\\package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+    "ios/Podfile.lock",
+    "poetry.lock",
+    "uv.lock",
+    "composer.lock",
+    "Gemfile.lock",
+    "go.sum",
+    "dist/bundle.min.js",
+    "assets/app.min.css",
+    "proto/review.pb.go",
+    "src/schema.generated.ts",
+    "src/schema.generated.d.ts",
+    "lib/models/review.g.dart",
+  ];
+  for (const path of collapsed) {
+    assert.equal(isGeneratedOrLockfile(path), true, `expected collapsed: ${path}`);
+  }
+
+  const normal = [
+    "",
+    "src/main.rs",
+    "Cargo.toml",
+    "package.json",
+    "go.mod",
+    "src/generated.ts",
+    "src/foo.generated.",
+    ".min.js",
+    "min.js",
+    "pb.go",
+    "g.dart",
+    "MyCargo.lock",
+    "web/dist/main.js",
+    "web/dist/style.css",
+  ];
+  for (const path of normal) {
+    assert.equal(isGeneratedOrLockfile(path), false, `expected expanded: ${path}`);
+  }
+});
+
+test("formatCommentRange formats general, file, single-line, and multi-line anchors", () => {
+  assert.equal(formatCommentRange(), "General");
+  assert.equal(formatCommentRange(undefined, 10, 12, "new"), "General");
+  assert.equal(formatCommentRange("src/app.ts"), "src/app.ts");
+  assert.equal(formatCommentRange("src/app.ts", 42), "src/app.ts:42 (current)");
+  assert.equal(formatCommentRange("src/app.ts", 42, null, "new"), "src/app.ts:42 (current)");
+  assert.equal(formatCommentRange("src/app.ts", 42, undefined, "old"), "src/app.ts:42 (base)");
+  assert.equal(formatCommentRange("src/app.ts", 42, 42, "new"), "src/app.ts:42 (current)");
+  assert.equal(formatCommentRange("src/app.ts", 42, 51, "new"), "src/app.ts:42-51 (current)");
+  assert.equal(formatCommentRange("src/app.ts", 42, 51, "old"), "src/app.ts:42-51 (base)");
+  assert.equal(formatCommentRange("src/app.ts", 51, 42, "new"), "src/app.ts:42-51 (current)");
+});
+
+test("extendDraftRange normalizes bounds, collapses equal endpoints, and resets across file/side", () => {
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts", line: 10, side: "new" }, { path: "a.ts", line: 15, side: "new" }),
+    { path: "a.ts", line: 10, endLine: 15, side: "new" },
+  );
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts", line: 15, side: "new" }, { path: "a.ts", line: 10, side: "new" }),
+    { path: "a.ts", line: 10, endLine: 15, side: "new" },
+  );
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts", line: 10, endLine: 15, side: "new" }, { path: "a.ts", line: 10, side: "new" }),
+    { path: "a.ts", line: 10, endLine: undefined, side: "new" },
+  );
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts", line: 8, side: "old" }, { path: "a.ts", line: 4, side: "old" }),
+    { path: "a.ts", line: 4, endLine: 8, side: "old" },
+  );
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts", line: 10, side: "old" }, { path: "a.ts", line: 12, side: "new" }),
+    { path: "a.ts", line: 12, endLine: undefined, side: "new" },
+  );
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts", line: 10, side: "new" }, { path: "b.ts", line: 12, side: "new" }),
+    { path: "b.ts", line: 12, endLine: undefined, side: "new" },
+  );
+  assert.deepEqual(
+    extendDraftRange({ path: "a.ts" }, { path: "a.ts", line: 12, side: "new" }),
+    { path: "a.ts", line: 12, endLine: undefined, side: "new" },
+  );
+});
+
+test("range comments anchor cleanly at endLine in unified and side-by-side modes", () => {
+  const [, ctx1, rem1, rem2, add1, add2, ctx2] = parsePatch(
+    "@@ -10,4 +20,4 @@\n ctx1\n-old1\n-old2\n+new1\n+new2\n ctx2\n",
+  );
+  const newRange = { line: 20, endLine: 22, side: "new" };
+  const oldRange = { line: 10, endLine: 12, side: "old" };
+
+  assert.equal(matchesUnifiedComment(ctx1, newRange), false);
+  assert.equal(matchesUnifiedComment(add1, newRange), false);
+  assert.equal(matchesUnifiedComment(add2, newRange), true);
+  assert.equal(matchesUnifiedComment(ctx2, newRange), false);
+  assert.equal(matchesUnifiedComment(rem1, oldRange), false);
+  assert.equal(matchesUnifiedComment(rem2, oldRange), true);
+  assert.equal(matchesUnifiedComment(add2, oldRange), false);
+  assert.equal(matchesUnifiedComment(add2, { endLine: 22, side: "new" }), false);
+  assert.equal(matchesUnifiedComment(ctx1, { line: 20, endLine: null, side: "new" }), true);
+
+  assert.equal(matchesSideComment(ctx1, "right", newRange), false);
+  assert.equal(matchesSideComment(add1, "right", newRange), false);
+  assert.equal(matchesSideComment(add2, "right", newRange), true);
+  assert.equal(matchesSideComment(add2, "left", newRange), false);
+  assert.equal(matchesSideComment(ctx1, "left", oldRange), false);
+  assert.equal(matchesSideComment(rem1, "left", oldRange), false);
+  assert.equal(matchesSideComment(rem2, "left", oldRange), true);
+  assert.equal(matchesSideComment(rem2, "right", oldRange), false);
+  assert.equal(matchesSideComment(add2, "right", { endLine: 22, side: "new" }), false);
 });

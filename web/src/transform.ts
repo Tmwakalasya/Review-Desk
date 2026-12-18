@@ -15,13 +15,44 @@ export interface SideBySideRow {
 }
 
 export interface DiffCommentAnchor {
-  line?: number;
-  side?: DiffSide;
+  line?: number | null;
+  endLine?: number | null;
+  side?: DiffSide | null;
 }
 
 export interface DiffRowTarget {
   line?: number;
   side: DiffSide;
+}
+
+export interface DraftRangeTarget {
+  path?: string;
+  line?: number;
+  endLine?: number;
+  side?: DiffSide;
+}
+
+const LOCKFILE_NAMES = new Set([
+  "cargo.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "package.resolved",
+  "podfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "composer.lock",
+  "gemfile.lock",
+  "go.sum",
+]);
+
+const GENERATED_FILE_PATTERN = /^.+(?:\.min\.js|\.min\.css|\.pb\.go|\.g\.dart|\.generated\..+)$/i;
+
+/** Return true for lockfiles and generated artifacts collapsed by default. */
+export function isGeneratedOrLockfile(path: string): boolean {
+  const base = path.split(/[\\/]/).at(-1) ?? "";
+  if (!base) return false;
+  return LOCKFILE_NAMES.has(base.toLowerCase()) || GENERATED_FILE_PATTERN.test(base);
 }
 
 export function camelize(value: unknown): unknown {
@@ -132,13 +163,19 @@ export function sideCellTooltip(row: DiffRow, column: SideColumn): string {
     : `Current line ${row.newLine}`;
 }
 
+function commentAnchorLine(comment: DiffCommentAnchor): number | undefined {
+  if (comment.line == null) return undefined;
+  return comment.endLine ?? comment.line;
+}
+
 /** Match a comment to a unified diff row without cross-side leaks. */
 export function matchesUnifiedComment(row: DiffRow, comment: DiffCommentAnchor): boolean {
-  if (!isCommentableDiffRow(row) || comment.line === undefined) return false;
+  const anchor = commentAnchorLine(comment);
+  if (!isCommentableDiffRow(row) || anchor === undefined) return false;
   if (row.kind === "removed") {
-    return comment.side === "old" && comment.line === row.oldLine;
+    return comment.side === "old" && anchor === row.oldLine;
   }
-  return comment.side !== "old" && comment.line === row.newLine;
+  return comment.side !== "old" && anchor === row.newLine;
 }
 
 /** Match a comment strictly to the appropriate side-by-side column. */
@@ -147,9 +184,57 @@ export function matchesSideComment(
   column: SideColumn,
   comment: DiffCommentAnchor,
 ): boolean {
-  if (!isCommentableDiffRow(row) || !row || comment.line === undefined) return false;
+  const anchor = commentAnchorLine(comment);
+  if (!isCommentableDiffRow(row) || !row || anchor === undefined) return false;
   if (column === "left") {
-    return comment.side === "old" && comment.line === row.oldLine;
+    return comment.side === "old" && anchor === row.oldLine;
   }
-  return comment.side !== "old" && comment.line === row.newLine;
+  return comment.side !== "old" && anchor === row.newLine;
+}
+
+/** Format a comment anchor as path:line or path:start-end with side label. */
+export function formatCommentRange(
+  path?: string | null,
+  line?: number | null,
+  endLine?: number | null,
+  side?: DiffSide | null,
+): string {
+  if (!path) return "General";
+  if (line == null) return path;
+  const sideLabel = side === "old" ? "base" : "current";
+  if (endLine != null && endLine !== line) {
+    const start = Math.min(line, endLine);
+    const end = Math.max(line, endLine);
+    return `${path}:${start}-${end} (${sideLabel})`;
+  }
+  return `${path}:${line} (${sideLabel})`;
+}
+
+/** Extend an active draft anchor across lines on the same file and side. */
+export function extendDraftRange(
+  current: DraftRangeTarget,
+  next: DraftRangeTarget,
+): DraftRangeTarget {
+  if (
+    current.path !== undefined &&
+    current.path === next.path &&
+    current.line !== undefined &&
+    next.line !== undefined &&
+    (current.side ?? "new") === (next.side ?? "new")
+  ) {
+    const start = Math.min(current.line, next.line);
+    const end = Math.max(current.line, next.line);
+    return {
+      path: current.path,
+      line: start,
+      endLine: end === start ? undefined : end,
+      side: current.side ?? next.side,
+    };
+  }
+  return {
+    path: next.path,
+    line: next.line,
+    endLine: undefined,
+    side: next.side,
+  };
 }

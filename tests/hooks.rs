@@ -580,6 +580,7 @@ fn version_one_databases_are_upgraded_and_then_record_sessions() {
         &NewComment {
             path: Some("app.txt"),
             line: Some((1, Side::New)),
+            end_line: None,
             body: "Existing private note",
         },
     )

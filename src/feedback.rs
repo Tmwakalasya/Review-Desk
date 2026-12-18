@@ -112,6 +112,7 @@ pub fn json(review: &Review, round: &Round) -> Value {
             json!({
                 "path": comment.path,
                 "line": comment.line,
+                "end_line": comment.end_line,
                 "side": comment.side,
                 "body": comment.body,
                 "context": context,
@@ -148,19 +149,32 @@ fn ordered(round: &Round) -> Vec<&Comment> {
             .map_or(0, |index| index + 1)
     };
     let mut comments: Vec<&Comment> = round.comments.iter().collect();
-    comments.sort_by_key(|c| (position(c), c.line.unwrap_or(0), c.id));
+    comments.sort_by_key(|c| {
+        (
+            position(c),
+            c.line.unwrap_or(0),
+            c.end_line.unwrap_or(0),
+            c.id,
+        )
+    });
     comments
 }
 
 fn write_comments(out: &mut String, round: &Round, comments: &[&Comment]) {
     for (index, comment) in comments.iter().enumerate() {
-        let heading = match (&comment.path, comment.line, comment.side) {
-            (None, _, _) => "General".to_owned(),
-            (Some(path), None, _) => format!("{path} (whole file)"),
-            (Some(path), Some(line), Some(Side::Old)) => {
+        let heading = match (&comment.path, comment.line, comment.end_line, comment.side) {
+            (None, _, _, _) => "General".to_owned(),
+            (Some(path), None, _, _) => format!("{path} (whole file)"),
+            (Some(path), Some(start), Some(end), Some(Side::Old)) if end > start => {
+                format!("{path}, lines {start}-{end} of the base version")
+            }
+            (Some(path), Some(start), Some(end), _) if end > start => {
+                format!("{path}:{start}-{end}")
+            }
+            (Some(path), Some(line), _, Some(Side::Old)) => {
                 format!("{path}, line {line} of the base version (a removed line)")
             }
-            (Some(path), Some(line), _) => format!("{path}:{line}"),
+            (Some(path), Some(line), _, _) => format!("{path}:{line}"),
         };
         let _ = writeln!(out, "\n## {}. {heading}\n", index + 1);
         if let Some(excerpt) = excerpt(round, comment) {
@@ -171,22 +185,35 @@ fn write_comments(out: &mut String, round: &Round, comments: &[&Comment]) {
     }
 }
 
-/// The commented line and its neighbours, as captured in this round.
+/// The commented line or range and its neighbours, as captured in this round.
 fn context<'a>(round: &'a Round, comment: &Comment) -> Option<Vec<(usize, &'a str)>> {
-    let (path, line) = (comment.path.as_ref()?, comment.line? as usize);
+    let path = comment.path.as_ref()?;
+    let start_line = usize::try_from(comment.line?).ok()?;
+    let end_line = comment
+        .end_line
+        .and_then(|end| usize::try_from(end).ok())
+        .unwrap_or(start_line)
+        .max(start_line);
     let file = round.files.iter().find(|f| &f.file.path == path)?;
     let text = match comment.side {
         Some(Side::Old) => file.file.before.as_deref()?,
         _ => file.file.after.as_deref()?,
     };
     let lines: Vec<&str> = text.lines().collect();
-    let start = line.saturating_sub(CONTEXT_LINES + 1);
-    let end = (line + CONTEXT_LINES).min(lines.len());
+    let start = start_line
+        .saturating_sub(CONTEXT_LINES + 1)
+        .min(lines.len());
+    let end = end_line.saturating_add(CONTEXT_LINES).min(lines.len());
     Some((start..end).map(|i| (i + 1, lines[i])).collect())
 }
 
 fn excerpt(round: &Round, comment: &Comment) -> Option<String> {
-    let line = comment.line? as usize;
+    let start_line = usize::try_from(comment.line?).ok()?;
+    let end_line = comment
+        .end_line
+        .and_then(|end| usize::try_from(end).ok())
+        .unwrap_or(start_line)
+        .max(start_line);
     let lines = context(round, comment)?;
     let width = lines
         .last()
@@ -194,7 +221,11 @@ fn excerpt(round: &Round, comment: &Comment) -> Option<String> {
     let body: String = lines
         .iter()
         .map(|(number, text)| {
-            let marker = if *number == line { '>' } else { ' ' };
+            let marker = if (start_line..=end_line).contains(number) {
+                '>'
+            } else {
+                ' '
+            };
             format!("{marker} {number:>width$} | {text}\n")
         })
         .collect();

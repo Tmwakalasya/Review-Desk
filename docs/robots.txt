@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://review-desk.io/sitemap.xml
