@@ -3,9 +3,6 @@ use review_desk::store::{
 };
 use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
 use std::env;
-#[cfg(unix)]
-use std::fs;
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -44,6 +41,12 @@ For local metrics (off by default)
 
 Data lifecycle (reviewer-only)
   export ID [--output FILE]    Export one review as versioned JSON
+  evidence import-github ID [--round N] --digest HEX [--input FILE]
+                               Import a GitHub Actions workflow run JSON bound
+                               to the round's exact commit SHA and snapshot digest
+  check-approval ID --sha HEX [--round N] [--repo PATH] [--require-green-ci] [--json]
+                               Fail-closed exact-SHA approval verifier
+                               (exit 0 approved, 2 mismatch/stale/CI, 3 unapproved/closed)
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
@@ -170,6 +173,18 @@ fn run() -> Result<u8> {
             "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
             "close" => close(&Args::parse(rest, &[], &[])?)?,
             "export" => export_review(&Args::parse(rest, &["--output", "-o"], &[])?)?,
+            "evidence" => import_evidence(&Args::parse(
+                rest,
+                &["--round", "--digest", "--input", "-i"],
+                &[],
+            )?)?,
+            "check-approval" => {
+                return check_approval(&Args::parse(
+                    rest,
+                    &["--sha", "--round", "--repo"],
+                    &["--require-green-ci", "--json"],
+                )?);
+            }
             "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
             other => {
                 return Err(format!(
@@ -884,28 +899,81 @@ fn export_review(args: &Args) -> Result<()> {
     let json = serde_json::to_string_pretty(&export)?;
     if let Some(path) = args.one("--output")?.or(args.one("-o")?) {
         let path = PathBuf::from(path);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&path)
-            .map_err(|error| format!("Cannot create export {}: {error}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(json.as_bytes())?;
-        file.write_all(b"\n")?;
+        review_desk::export::publish(&path, |file| {
+            file.write_all(json.as_bytes())?;
+            file.write_all(b"\n")
+        })?;
         println!("Exported review #{id} as JSON to {}.", path.display());
     } else {
         println!("{json}");
     }
     Ok(())
+}
+
+fn import_evidence(args: &Args) -> Result<()> {
+    let usage = "evidence import-github ID [--round N] --digest HEX [--input FILE]";
+    let [action, raw_id] = &args.positional[..] else {
+        return Err(format!("Usage: review-desk {usage}").into());
+    };
+    if action != "import-github" {
+        return Err(
+            format!("Unknown evidence action {action:?}. Usage: review-desk {usage}").into(),
+        );
+    }
+    let id: i64 = raw_id
+        .parse()
+        .map_err(|_| format!("Invalid review ID {raw_id:?}. Usage: review-desk {usage}"))?;
+    let digest = args
+        .one("--digest")?
+        .ok_or_else(|| format!("Missing --digest. Usage: review-desk {usage}"))?;
+    let payload = match args.one("--input")?.or(args.one("-i")?) {
+        Some(path) => {
+            std::fs::read_to_string(path).map_err(|error| format!("Cannot read {path}: {error}"))?
+        }
+        None => {
+            use std::io::Read;
+            let mut buffer = String::new();
+            std::io::stdin().read_to_string(&mut buffer)?;
+            buffer
+        }
+    };
+    let run = review_desk::github_actions::parse_workflow_run(&payload)?;
+    let mut store = Store::open_default()?;
+    let round = round_to_write(&store, id, number("--round", args.one("--round")?)?)?;
+    let evidence_id = store.add_github_actions_evidence(id, round, digest, &run)?;
+    println!(
+        "Imported GitHub Actions run {} ({}: {}) onto review #{id}, round {round} (evidence #{evidence_id}; unverified local JSON import).",
+        run.run_id, run.check_name, run.result
+    );
+    Ok(())
+}
+
+fn check_approval(args: &Args) -> Result<u8> {
+    let usage =
+        "check-approval ID --sha HEX [--round N] [--repo PATH] [--require-green-ci] [--json]";
+    let id = args.id_only(usage)?;
+    let expected_sha = args
+        .one("--sha")?
+        .ok_or_else(|| format!("Missing --sha. Usage: review-desk {usage}"))?;
+    let round = number("--round", args.one("--round")?)?;
+    let repo = args.one("--repo")?.map(Path::new);
+    let store = Store::open_default()?;
+    let result = review_desk::approval_check::verify(
+        &store,
+        &review_desk::approval_check::CheckOptions {
+            review_id: id,
+            expected_sha,
+            round,
+            repo,
+            require_green_ci: args.has("--require-green-ci"),
+        },
+    )?;
+    if args.has("--json") {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        println!("{}", result.detail);
+    }
+    Ok(result.status.exit_code())
 }
 
 fn write_report(args: &Args) -> Result<()> {

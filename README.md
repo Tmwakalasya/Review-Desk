@@ -31,12 +31,17 @@ surrounding code. When it submits again, you can read the two rounds side by
 side with your original comment in context.
 
 You can review uncommitted work without pushing a branch or opening a pull request.
-The Mac app, CLI, and MCP server share a local SQLite database. No account required.
+The desktop apps, CLI, and MCP server share a local SQLite database. No account required.
 
 ## Install
 
-The [v0.8.0 Mac release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
-is signed and notarized. It requires **Apple silicon and macOS 15 or later**.
+macOS 15+ on Apple silicon is signed and notarized. Windows 10/11 x64 and
+Ubuntu 24.04 x64 have unsigned preview installers attached to each published
+release; the [Windows guide](docs/windows.md) and [Linux guide](docs/linux.md)
+cover prerequisites, source builds, and current acceptance status.
+
+For macOS, the [v0.8.0 Mac release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
+requires **Apple silicon and macOS 15 or later**:
 
 1. Unzip the download, move **Review Desk.app** to **Applications**, and open it.
 2. Choose **Try a sample review**. Find the pagination bug, request a fix, and
@@ -53,7 +58,9 @@ the app and puts the CLI on your PATH.
 brew install --cask tmwakalasya/tap/review-desk
 ```
 
-The [Windows app](docs/windows.md) is a development preview.
+The Windows and Linux desktop apps are unsigned previews built with Tauri 2.
+They share the Rust core, local database, and bundled `review-desk` CLI with the
+macOS app; graphical acceptance on those platforms is still being validated.
 You can also [build from source](#contributing-and-checks).
 
 ## The Mac app
@@ -71,6 +78,10 @@ You can also [build from source](#contributing-and-checks).
 > between the two most recent rounds. A change made in round 2 will be missing
 > from that view if round 3 leaves it untouched. Turn off **Only changes since
 > round N** to see the full diff before approving.
+
+On unreleased `dev`, the Mac app disables **Approve** while the round comparison
+is showing. Switch to the full diff before approving. This guard does not verify
+that every line was read and does not apply to CLI approval.
 
 <details>
 <summary>Keyboard shortcuts and diff controls</summary>
@@ -212,6 +223,7 @@ review-desk submit --review 1 --summary "Subtract one before calculating the off
 
 ```sh
 review-desk interdiff 1 --round 2
+review-desk show 1 --diff
 review-desk approve 1 --round 2
 ```
 
@@ -271,6 +283,8 @@ it in the Mac inbox and choose **Delete Review…**. Local metrics are off by de
 
 When upgrading to schema v6, Review Desk backs up the database first.
 Update the app and CLI together because older versions cannot open the upgraded file.
+Migration backups persist; deleting a review does not erase backups, JSON exports,
+or HTML reports. See [database recovery](docs/recovery.md) before restoring a copy.
 
 [Privacy and local data](docs/privacy.md) · [Security](SECURITY.md) · [Support](docs/support.md)
 
@@ -303,7 +317,7 @@ uses a [JSON bridge](src/bridge.rs) to call the same core.
 
 ## License
 
-The Rust core, local review workflow, Mac app, and MCP server are free and
+The Rust core, local review workflow, desktop apps, and MCP server are free and
 MIT-licensed. Commercial plans for team workflows, hosting, and support are
 separate from the current release.
 

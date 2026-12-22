@@ -21,11 +21,12 @@ function controller(bridge, options = {}) {
     setSelectionRange() {}
     get childElementCount() { return this.children.length; }
   }
+  const documentListeners = {};
   const document = {
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element(id)); return nodes.get(id); },
     querySelector() { return null; },
     createElement(tag) { return new Element(tag); }, createTextNode(value) { return String(value); },
-    addEventListener() {}, activeElement: undefined,
+    addEventListener(type, listener) { documentListeners[type] = listener; }, activeElement: undefined,
   };
   const confirm = options.confirm ?? (() => true);
   const context = vm.createContext({ ...transforms, document, HTMLTextAreaElement: Element, HTMLInputElement: Element,
@@ -34,7 +35,7 @@ function controller(bridge, options = {}) {
   const source = fs.readFileSync(new URL("../dist/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/, "").replace(/^void refresh\(\);$/m, "");
   vm.runInContext(source + "\nglobalThis.api = {state, expandedGeneratedFiles, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate};", context);
-  return { ...context.api, nodes, Element };
+  return { ...context.api, nodes, Element, documentListeners };
 }
 function fixture(id = 1, number = 1) {
   const info = { number, id: number };
@@ -641,4 +642,108 @@ test("deleteReview retains selection when backend rejects and renders welcome wh
   assert.equal(c.state.selectedId, undefined);
   assert.equal(c.state.reviews.length, 0);
   assert.ok(JSON.stringify(c.nodes.get("review-pane")).includes("Welcome to Review Desk"));
+});
+
+test("diff search and hunk controls navigate and wrap in both display modes", () => {
+  for (const mode of ["unified", "side-by-side"]) {
+    const c = controller(() => {}); install(c);
+    c.state.diffMode = mode;
+    c.state.round.files[0].patch = "@@ -1 +1 @@\n-old\n+new";
+    c.renderDiff();
+    const root = c.nodes.get("diff-pane");
+    const search = findAll(root, n => n.placeholder === "Search diff")[0];
+    const rows = ["first needle", "second needle"].map(textContent => ({
+      textContent, style: { backgroundColor: "draft" }, focus() { assert.fail("search must retain keyboard focus"); }, scrollIntoView() { this.visits = (this.visits ?? 0) + 1; }
+    }));
+    root.querySelectorAll = () => rows;
+    search.value = "NEEDLE"; search.oninput();
+    assert.ok(rows.every(row => row.style.outline));
+    search.onkeydown({ key: "Enter", shiftKey: true, preventDefault() {} });
+    assert.equal(rows[1].visits, 1);
+    search.onkeydown({ key: "Enter", shiftKey: false, preventDefault() {} });
+    assert.equal(rows[0].visits, 1);
+    const previous = findAll(root, n => n.children?.includes("Previous hunk"))[0];
+    previous.onclick(); assert.equal(rows[1].visits, 2);
+    search.value = ""; search.oninput();
+    assert.ok(rows.every(row => row.style.outline === "" && row.style.backgroundColor === "draft"));
+  }
+});
+
+test("populated inbox has a neutral prompt and exposes onboarding", async () => {
+  const c = controller(() => Promise.resolve([{ id: 1, status: "needs_review", title: "Existing", repoRoot: "/repo", rounds: 1, files: 1 }]));
+  await c.refresh();
+  assert.equal(findAll(c.nodes.get("review-pane"), n => n.children?.includes("Loading…")).length, 0);
+  assert.equal(findAll(c.nodes.get("review-pane"), n => n.children?.includes("Select a review")).length, 1);
+  const actions = c.nodes.get("desk-actions");
+  assert.equal(findAll(actions, n => n.children?.includes("Try sample")).length, 1);
+  assert.equal(findAll(actions, n => n.children?.includes("Set up project")).length, 1);
+});
+
+
+test("pending inbox refresh cannot replace setup or tutorial", async () => {
+  for (const page of ["setup", "tutorial"]) {
+    let resolve;
+    const c = controller(() => new Promise(done => { resolve = done; }));
+    const pending = c.refresh();
+    c.state.page = page;
+    const before = c.nodes.get("review-pane")?.rebuilds;
+    resolve([]);
+    await pending;
+    assert.equal(c.state.page, page);
+    assert.equal(c.nodes.get("review-pane")?.rebuilds, before);
+    assert.equal(c.state.loading, false);
+  }
+});
+
+test("Escape leaves comment text and anchor intact", () => {
+  const c = controller(() => {}); install(c);
+  c.state.draft = { body: "unsaved feedback", path: "file", line: 3, side: "old" };
+  const target = new c.Element("textarea");
+  let blurred = false;
+  target.blur = () => { blurred = true; };
+  c.documentListeners.keydown({ target, key: "Escape", preventDefault() {} });
+  assert.equal(blurred, true);
+  assert.equal(c.state.draft.body, "unsaved feedback");
+  assert.equal(c.state.draft.line, 3);
+  assert.equal(c.state.draft.side, "old");
+});
+
+test("incremental approval is blocked by both button and handler; full diff enables approval", async () => {
+  const calls = [];
+  const c = controller((command, args) => {
+    calls.push([command, args]);
+    return Promise.resolve(command === "load_review" ? fixture().review : fixture().round);
+  });
+  install(c);
+  c.state.onlySince = true;
+  c.state.interdiff = { earlier: 1, files: [] };
+  c.renderDetails();
+  const approval = () => findAll(c.nodes.get("review-pane"), n => n.className === "approve-button")[0];
+  assert.equal(approval().disabled, true);
+  assert.match(JSON.stringify(c.nodes.get("review-pane")), /Approval applies to the entire round/);
+  await c.submitVerdict("approved");
+  assert.equal(calls.length, 0);
+  const toggle = findAll(c.nodes.get("review-pane"), n => n.type === "checkbox")[0];
+  toggle.checked = false;
+  toggle.onchange();
+  assert.equal(approval().disabled, false);
+  await c.submitVerdict("approved");
+  assert.equal(calls[0][0], "set_verdict");
+  assert.equal(calls[0][1].verdict, "approved");
+});
+
+test("incremental comparison still permits requesting changes", async () => {
+  const calls = [];
+  const c = controller((command, args) => {
+    calls.push([command, args]);
+    return Promise.resolve(command === "load_review" ? fixture().review : fixture().round);
+  });
+  install(c);
+  c.state.onlySince = true;
+  c.state.round.comments = [{ id: 1, body: "Fix this" }];
+  c.renderDetails();
+  assert.equal(findAll(c.nodes.get("review-pane"), n => n.className === "request-button")[0].disabled, false);
+  await c.submitVerdict("changes_requested");
+  assert.equal(calls[0][0], "set_verdict");
+  assert.equal(calls[0][1].verdict, "changes_requested");
 });

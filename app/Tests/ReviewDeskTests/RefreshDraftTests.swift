@@ -3,6 +3,27 @@ import XCTest
 
 @MainActor
 final class RefreshDraftTests: XCTestCase {
+    func testApprovalRequiresFullSubmissionView() async throws {
+        let setup = OnboardingModel(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        setup.startTutorial(); defer { setup.endTutorial() }
+        let model = try XCTUnwrap(setup.tutorial)
+        let id = try XCTUnwrap(model.selectedReviewID)
+        let _: CommentAdded = try model.call(["op": "comment", "id": id, "round": 1, "body": "Fix this"])
+        let _: VerdictRecorded = try model.call(["op": "verdict", "id": id, "round": 1, "verdict": "changes_requested"])
+        let _: VerdictRecorded = try model.call(["op": "tutorial_advance", "id": id])
+        model.reload(keepPosition: false)
+        model.setOnlySinceLastRound(true)
+        XCTAssertTrue(model.showingInterdiff)
+        XCTAssertFalse(model.canApprove)
+        model.decide(.approved)
+        model.reload(keepPosition: true)
+        XCTAssertNil(model.round?.info.verdict)
+        model.setOnlySinceLastRound(false)
+        XCTAssertTrue(model.canApprove)
+        model.decide(.approved)
+        XCTAssertEqual(model.round?.info.verdict, .approved)
+    }
+
     func testPollingRefreshesDetailsEvenWhenInboxTimestampIsAlreadyCurrent() async throws {
         let setup = OnboardingModel(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         setup.startTutorial(); defer { setup.endTutorial() }
@@ -167,6 +188,7 @@ final class RefreshDraftTests: XCTestCase {
         model.decide(.changesRequested)
         XCTAssertFalse(model.canDecide)
         setup.showRevision()
+        model.setOnlySinceLastRound(false)
         XCTAssertTrue(model.canDecide)
         XCTAssertTrue(model.canApprove)
         model.decide(.approved)

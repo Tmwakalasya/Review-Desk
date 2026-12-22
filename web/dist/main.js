@@ -26,6 +26,7 @@ const state = {
     setupAgent: "codex",
 };
 let readGeneration = 0;
+let backgroundReadInFlight = false;
 let writing = false;
 let lastListFingerprint = "";
 let lastRoundFingerprint = "";
@@ -386,6 +387,9 @@ async function refresh() {
     clearError();
     try {
         const reviews = await invoke("list_reviews", { all: true });
+        // The user may have entered onboarding while the inbox request was pending.
+        if (state.page !== "desk")
+            return;
         state.reviews = reviews;
         let selectionCleared = false;
         if (state.selectedId && !reviews.some(review => review.id === state.selectedId)) {
@@ -406,7 +410,15 @@ async function refresh() {
         if (listDataFingerprint() !== lastListFingerprint)
             renderList();
         if (state.selectedId) {
-            await loadReview(state.selectedId, true);
+            if (!backgroundReadInFlight) {
+                backgroundReadInFlight = true;
+                try {
+                    await loadReview(state.selectedId, true);
+                }
+                finally {
+                    backgroundReadInFlight = false;
+                }
+            }
         }
         else if (!reviews.length) {
             if (lastRenderedView !== "welcome")
@@ -578,7 +590,7 @@ function renderDetails() {
     if (!review || !round) {
         lastRenderedView = "empty-desk";
         lastRenderedDetailKey = undefined;
-        root.append(withText("div", "empty", state.loading ? "Loading…" : "Select a review"));
+        root.append(withText("div", "empty", "Select a review"));
         return;
     }
     lastRenderedView = "detail";
@@ -588,7 +600,7 @@ function renderDetails() {
         const message = review.status === "approved"
             ? "Sample review complete. Exit tutorial when you're ready to return to your inbox."
             : review.rounds.length > 1
-                ? "The simulated agent submitted round 2. Compare changes since round 1, then approve when ready."
+                ? "The simulated agent submitted round 2. Compare changes since round 1, then turn off Changes since round to inspect the full diff before approving."
                 : review.status === "changes_requested"
                     ? "You requested changes on round 1. Show the simulated agent's revision to continue."
                     : round.comments.length > 0
@@ -701,7 +713,7 @@ function renderDetails() {
     const actions = el("div", "review-actions");
     const approve = withText("button", "approve-button", "Approve");
     approve.type = "button";
-    approve.disabled = writing || !canDecide();
+    approve.disabled = writing || !canDecide() || state.onlySince;
     approve.onclick = () => { void submitVerdict("approved"); };
     const request = withText("button", "request-button", "Request changes");
     request.type = "button";
@@ -723,6 +735,8 @@ function renderDetails() {
         actions.append(remove);
     }
     root.append(actions);
+    if (state.onlySince)
+        root.append(withText("p", "muted", "Approval applies to the entire round. Turn off Changes since round to inspect the full diff before approving. You can still request changes from this comparison."));
     const files = el("div", "file-list");
     for (const source of visibleFiles()) {
         const file = { ...source, viewed: round.files.find(item => item.path === source.path)?.viewed ?? false, change: "kind" in source ? source.kind : source.change };
@@ -807,6 +821,10 @@ async function submitVerdict(verdict) {
     const round = state.round;
     if (writing || !review || !round || !canDecide() || (verdict === "changes_requested" && round.comments.length === 0) || protectDraft())
         return;
+    if (verdict === "approved" && state.onlySince) {
+        showError("Switch to the full diff before approving the entire round.");
+        return;
+    }
     writing = true;
     ++readGeneration;
     renderDetails();
@@ -974,6 +992,57 @@ function renderDiff() {
         modes.append(button);
     }
     header.append(modes);
+    const search = el("input");
+    search.type = "search";
+    search.placeholder = "Search diff";
+    search.setAttribute("aria-label", "Search diff");
+    const count = withText("span", "", "");
+    let matchIndex = -1;
+    let hunkIndex = -1;
+    const matches = () => Array.from(root.querySelectorAll(".diff-row:not(.hunk), .side-line"))
+        .filter(node => search.value.length > 0 && (node.textContent ?? "").toLocaleLowerCase().includes(search.value.toLocaleLowerCase()));
+    const jumpMatch = (direction) => {
+        const rows = matches();
+        if (!rows.length) {
+            count.textContent = "0 matches";
+            return;
+        }
+        matchIndex = (matchIndex < 0 ? (direction > 0 ? 0 : rows.length - 1) : (matchIndex + direction + rows.length) % rows.length);
+        rows[matchIndex].scrollIntoView({ block: "center" });
+        count.textContent = `${matchIndex + 1} of ${rows.length} matching lines`;
+    };
+    search.oninput = () => {
+        matchIndex = -1;
+        for (const row of Array.from(root.querySelectorAll(".diff-row, .side-line")))
+            row.style.outline = "";
+        const rows = matches();
+        for (const row of rows)
+            row.style.outline = "2px solid #d99b00";
+        count.textContent = search.value ? `${rows.length} matching lines` : "";
+    };
+    search.onkeydown = event => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            jumpMatch(event.shiftKey ? -1 : 1);
+        }
+    };
+    header.append(search, count);
+    for (const [label, direction] of [["Previous match", -1], ["Next match", 1], ["Previous hunk", -1], ["Next hunk", 1]]) {
+        const button = withText("button", "secondary-button", label);
+        button.type = "button";
+        button.onclick = () => {
+            if (label.endsWith("match")) {
+                jumpMatch(direction);
+                return;
+            }
+            const hunks = Array.from(root.querySelectorAll(".hunk, .side-hunk"));
+            if (!hunks.length)
+                return;
+            hunkIndex = (hunkIndex < 0 ? (direction > 0 ? 0 : hunks.length - 1) : (hunkIndex + direction + hunks.length) % hunks.length);
+            hunks[hunkIndex].scrollIntoView({ block: "center" });
+        };
+        header.append(button);
+    }
     const copy = withText("button", "secondary-button", "Copy path");
     copy.type = "button";
     copy.onclick = () => { void navigator.clipboard?.writeText(path); };
@@ -1149,10 +1218,9 @@ function manualRefresh() {
 byId("refresh").onclick = manualRefresh;
 document.addEventListener("keydown", event => {
     if (event.target instanceof HTMLTextAreaElement) {
-        if (event.key === "Escape" && !writing) {
-            state.draft = { body: "" };
-            renderDetails();
-            renderDiff();
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.target.blur();
         }
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
@@ -1161,6 +1229,8 @@ document.addEventListener("keydown", event => {
         return;
     }
     if (event.target instanceof HTMLInputElement || (typeof HTMLSelectElement !== "undefined" && event.target instanceof HTMLSelectElement))
+        return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing)
         return;
     if (event.key === "r") {
         event.preventDefault();
@@ -1175,6 +1245,7 @@ document.addEventListener("keydown", event => {
         if (files[next]) {
             if (protectDraft())
                 return;
+            event.preventDefault();
             state.selectedFile = files[next].path;
             renderDetails();
             renderDiff();
@@ -1183,3 +1254,20 @@ document.addEventListener("keydown", event => {
 });
 void refresh();
 setInterval(() => { void refresh(); }, 2000);
+// Keep onboarding available after the inbox contains reviews.
+const sampleButton = withText("button", "", "Try sample");
+sampleButton.type = "button";
+sampleButton.onclick = () => { if (!protectDraft())
+    void startTutorial(); };
+const setupButton = withText("button", "", "Set up project");
+setupButton.type = "button";
+setupButton.onclick = () => {
+    if (protectDraft())
+        return;
+    state.page = "setup";
+    renderSetup();
+};
+byId("desk-actions").append(sampleButton, setupButton);
+const shortcutHelp = el("details");
+shortcutHelp.append(withText("summary", "", "Keyboard shortcuts"), withText("p", "muted", "Outside text fields: ↑/↓ select files; R refreshes. In a comment: Ctrl+Enter (⌘+Enter on Mac) submits; Escape leaves the field and keeps your draft."));
+byId("desk-actions").append(shortcutHelp);

@@ -108,7 +108,7 @@ final class AppModel {
         isLatestRound && review?.status != .closed && round?.info.verdict == nil
     }
     var canDecide: Bool { canComment && review?.status == .needsReview }
-    var canApprove: Bool { canDecide && (!isTutorial || (round?.info.number ?? 0) > 1) }
+    var canApprove: Bool { canDecide && !showingInterdiff && (!isTutorial || (round?.info.number ?? 0) > 1) }
     var canRequestChanges: Bool { canDecide && !(round?.comments.isEmpty ?? true) }
     var showingInterdiff: Bool { onlySinceLastRound && interdiff != nil }
 

@@ -23,7 +23,11 @@ was selected, check `REVIEW_DESK_DB` and the command output before sharing any
 files.
 
 For a machine-readable copy of a review, run `review-desk export REVIEW_ID`
-or provide `--output FILE`. Deletion is intentionally not exposed through the agent-reachable CLI. A future human-controlled review surface must authorize it; see [Privacy and local data](privacy.md) for retention and backup/WAL details.
+or provide `--output FILE`. Deletion is intentionally not exposed through the agent-reachable CLI. Use the confirmed **Delete Review…** action in the desktop app; see [Privacy and local data](privacy.md) for retention and backup/WAL details.
+
+For migration failures or a damaged database, follow [database recovery](recovery.md).
+Verify a disposable copy before choosing a recovered database. Never attach a
+database or backup to a public issue.
 
 Support cannot confirm behavior not covered by the v0.8.0 source or release
 metadata. In particular, automatic update checks and crash-report submission
