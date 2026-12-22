@@ -1,0 +1,65 @@
+name: Linux desktop
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    name: Linux desktop (Ubuntu 24.04 x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux desktop prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: Install tested Rust toolchain
+        run: |
+          rustup toolchain install 1.93.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.93.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Check and build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Check and test desktop backend
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build Debian package
+        run: npx --prefix web tauri build --config src-tauri/tauri.conf.json --bundles deb
+      - name: Inspect and install package
+        run: |
+          packages=(src-tauri/target/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          dpkg-deb --info "${packages[0]}"
+          dpkg-deb --contents "${packages[0]}"
+          sudo apt-get install -y "./${packages[0]}"
+          command -v review-desk-desktop
+          dpkg-deb --contents "${packages[0]}" | grep -E "/share/applications/.*\.desktop$"
+      - name: Upload unsigned Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-desk-linux-ubuntu-24.04-x64-unsigned
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
