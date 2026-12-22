@@ -387,6 +387,9 @@ async function refresh() {
     clearError();
     try {
         const reviews = await invoke("list_reviews", { all: true });
+        // The user may have entered onboarding while the inbox request was pending.
+        if (state.page !== "desk")
+            return;
         state.reviews = reviews;
         let selectionCleared = false;
         if (state.selectedId && !reviews.some(review => review.id === state.selectedId)) {
@@ -1209,10 +1212,9 @@ function manualRefresh() {
 byId("refresh").onclick = manualRefresh;
 document.addEventListener("keydown", event => {
     if (event.target instanceof HTMLTextAreaElement) {
-        if (event.key === "Escape" && !writing) {
-            state.draft = { body: "" };
-            renderDetails();
-            renderDiff();
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.target.blur();
         }
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
@@ -1221,6 +1223,8 @@ document.addEventListener("keydown", event => {
         return;
     }
     if (event.target instanceof HTMLInputElement || (typeof HTMLSelectElement !== "undefined" && event.target instanceof HTMLSelectElement))
+        return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing)
         return;
     if (event.key === "r") {
         event.preventDefault();
@@ -1235,6 +1239,7 @@ document.addEventListener("keydown", event => {
         if (files[next]) {
             if (protectDraft())
                 return;
+            event.preventDefault();
             state.selectedFile = files[next].path;
             renderDetails();
             renderDiff();
