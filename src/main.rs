@@ -44,6 +44,9 @@ Data lifecycle (reviewer-only)
   evidence import-github ID [--round N] --digest HEX [--input FILE]
                                Import a GitHub Actions workflow run JSON bound
                                to the round's exact commit SHA and snapshot digest
+  check-approval ID --sha HEX [--round N] [--repo PATH] [--require-green-ci] [--json]
+                               Fail-closed exact-SHA approval verifier
+                               (exit 0 approved, 2 mismatch/stale/CI, 3 unapproved/closed)
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
@@ -175,6 +178,13 @@ fn run() -> Result<u8> {
                 &["--round", "--digest", "--input", "-i"],
                 &[],
             )?)?,
+            "check-approval" => {
+                return check_approval(&Args::parse(
+                    rest,
+                    &["--sha", "--round", "--repo"],
+                    &["--require-green-ci", "--json"],
+                )?);
+            }
             "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
             other => {
                 return Err(format!(
@@ -936,6 +946,34 @@ fn import_evidence(args: &Args) -> Result<()> {
         run.run_id, run.check_name, run.result
     );
     Ok(())
+}
+
+fn check_approval(args: &Args) -> Result<u8> {
+    let usage =
+        "check-approval ID --sha HEX [--round N] [--repo PATH] [--require-green-ci] [--json]";
+    let id = args.id_only(usage)?;
+    let expected_sha = args
+        .one("--sha")?
+        .ok_or_else(|| format!("Missing --sha. Usage: review-desk {usage}"))?;
+    let round = number("--round", args.one("--round")?)?;
+    let repo = args.one("--repo")?.map(Path::new);
+    let store = Store::open_default()?;
+    let result = review_desk::approval_check::verify(
+        &store,
+        &review_desk::approval_check::CheckOptions {
+            review_id: id,
+            expected_sha,
+            round,
+            repo,
+            require_green_ci: args.has("--require-green-ci"),
+        },
+    )?;
+    if args.has("--json") {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        println!("{}", result.detail);
+    }
+    Ok(result.status.exit_code())
 }
 
 fn write_report(args: &Args) -> Result<()> {
