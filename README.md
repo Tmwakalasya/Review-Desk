@@ -54,6 +54,8 @@ brew install --cask tmwakalasya/tap/review-desk
 ```
 
 The [Windows app](docs/windows.md) is a development preview.
+The [Linux foundation](docs/linux.md) is available on `dev` for source builds and
+validation; it is not released Linux desktop support.
 You can also [build from source](#contributing-and-checks).
 
 ## The Mac app
@@ -71,6 +73,10 @@ You can also [build from source](#contributing-and-checks).
 > between the two most recent rounds. A change made in round 2 will be missing
 > from that view if round 3 leaves it untouched. Turn off **Only changes since
 > round N** to see the full diff before approving.
+
+On unreleased `dev`, the Mac app disables **Approve** while the round comparison
+is showing. Switch to the full diff before approving. This guard does not verify
+that every line was read and does not apply to CLI approval.
 
 <details>
 <summary>Keyboard shortcuts and diff controls</summary>
@@ -212,6 +218,7 @@ review-desk submit --review 1 --summary "Subtract one before calculating the off
 
 ```sh
 review-desk interdiff 1 --round 2
+review-desk show 1 --diff
 review-desk approve 1 --round 2
 ```
 
@@ -271,6 +278,8 @@ it in the Mac inbox and choose **Delete Review…**. Local metrics are off by de
 
 When upgrading to schema v6, Review Desk backs up the database first.
 Update the app and CLI together because older versions cannot open the upgraded file.
+Migration backups persist; deleting a review does not erase backups, JSON exports,
+or HTML reports. See [database recovery](docs/recovery.md) before restoring a copy.
 
 [Privacy and local data](docs/privacy.md) · [Security](SECURITY.md) · [Support](docs/support.md)
 
