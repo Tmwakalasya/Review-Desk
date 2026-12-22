@@ -73,17 +73,25 @@ bundle only. It does not remove the default database, a database selected with
 files, or Claude Code settings. Whether macOS removes notification permission
 records when the app is removed is **UNVERIFIED**.
 
-To remove the default database manually, first quit Review Desk and verify the
-path, then run:
+Before removing a database, quit the desktop app (closing its window is not
+quitting), stop MCP servers, agent hooks and CLI processes using it, and verify
+the exact path with `review-desk db` in the intended environment. Preserve a
+recovery copy if needed; see [database recovery](recovery.md) for SQLite sidecars
+and verification. Once all users of the database have stopped, remove the
+selected database and its matching `-wal`, `-shm`, and `-journal` files together.
+Do not remove sidecars from a database you intend to keep: they can contain
+committed data needed for recovery.
 
-```sh
-db="$HOME/Library/Application Support/Review Desk/reviews.db"
-test -f "$db" && rm -f -- "$db"
-```
+Migration backups (`<database>.vN.backup`) persist without automatic expiry;
+an existing valid backup is reused rather than refreshed. Removing the active
+database or a review does not remove those backups. Inventory and separately
+delete unwanted backups, JSON exports, HTML reports, recovery copies, and copies
+in filesystem backup/sync services. This does not guarantee forensic erasure.
+Delete generated reports from the temporary directory or their explicit output
+paths. Custom databases selected with `REVIEW_DESK_DB` require the same separate
+cleanup.
 
-If `REVIEW_DESK_DB` was used, delete that specific file instead, after checking
-the value with `review-desk db`. Delete generated reports from the temporary
-directory or their explicit output paths. Do not delete a repository's
+Do not delete a repository's
 `AGENTS.md`, `CLAUDE.md`, or Claude settings wholesale: remove only the
 Review Desk instruction block or the Review Desk permission/hooks, preserving
 the rest of those user-owned files. The release does not provide an automatic
