@@ -41,9 +41,10 @@ npx --prefix web tauri build --config src-tauri/tauri.conf.json -- --locked
 ```
 
 The current configuration produces a per-user NSIS installer under
-`src-tauri/target/release/bundle/nsis/`. The installer is unsigned and is not
-published by the validation workflow. Signing, update delivery, and WinGet
-publication are later release milestones.
+`src-tauri/target/release/bundle/nsis/`. The installer is unsigned. Pull-request
+validation uploads it as the `review-desk-windows-unsigned` Actions artifact, and
+the published-release workflow attaches the `.exe` to the GitHub Release as well.
+Signing, update delivery, and WinGet publication are later release milestones.
 
 User data is kept in Local AppData and is not removed by uninstall. The normal
 build target is x64; validate ARM64 separately before publishing an artifact.

@@ -31,12 +31,17 @@ surrounding code. When it submits again, you can read the two rounds side by
 side with your original comment in context.
 
 You can review uncommitted work without pushing a branch or opening a pull request.
-The Mac app, CLI, and MCP server share a local SQLite database. No account required.
+The desktop apps, CLI, and MCP server share a local SQLite database. No account required.
 
 ## Install
 
-The [v0.8.0 Mac release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
-is signed and notarized. It requires **Apple silicon and macOS 15 or later**.
+macOS 15+ on Apple silicon is signed and notarized. Windows 10/11 x64 and
+Ubuntu 24.04 x64 have unsigned preview installers attached to each published
+release; the [Windows guide](docs/windows.md) and [Linux guide](docs/linux.md)
+cover prerequisites, source builds, and current acceptance status.
+
+For macOS, the [v0.8.0 Mac release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
+requires **Apple silicon and macOS 15 or later**:
 
 1. Unzip the download, move **Review Desk.app** to **Applications**, and open it.
 2. Choose **Try a sample review**. Find the pagination bug, request a fix, and
@@ -53,9 +58,9 @@ the app and puts the CLI on your PATH.
 brew install --cask tmwakalasya/tap/review-desk
 ```
 
-The [Windows app](docs/windows.md) is a development preview.
-The [Linux foundation](docs/linux.md) is available on `dev` for source builds and
-validation; it is not released Linux desktop support.
+The Windows and Linux desktop apps are unsigned previews built with Tauri 2.
+They share the Rust core, local database, and bundled `review-desk` CLI with the
+macOS app; graphical acceptance on those platforms is still being validated.
 You can also [build from source](#contributing-and-checks).
 
 ## The Mac app
@@ -312,7 +317,7 @@ uses a [JSON bridge](src/bridge.rs) to call the same core.
 
 ## License
 
-The Rust core, local review workflow, Mac app, and MCP server are free and
+The Rust core, local review workflow, desktop apps, and MCP server are free and
 MIT-licensed. Commercial plans for team workflows, hosting, and support are
 separate from the current release.
 

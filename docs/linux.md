@@ -1,9 +1,10 @@
 # Linux desktop foundation
 
 The Linux desktop uses the same Tauri 2 frontend and Rust bridge as Windows.
-The initial package target is an unsigned x86_64 `.deb` built on Ubuntu 24.04.
-This is a build/installation validation target, not completed desktop acceptance
-or a claim of compatibility with every Debian-based distribution.
+The initial package target is an unsigned x86_64 `.deb` built on Ubuntu 24.04,
+uploaded as a pull-request Actions artifact and attached to published GitHub
+Releases. This is a build/installation validation target, not completed desktop
+acceptance or a claim of compatibility with every Debian-based distribution.
 
 ## Build
 
@@ -49,7 +50,8 @@ performed on Linux during this change (development host: macOS ARM64).
 ARM64, older Ubuntu releases, other distributions, RPM, AppImage and Flatpak
 remain unvalidated. Build on the oldest supported distribution before broadening
 compatibility claims: newer glibc/WebKit build dependencies can exclude older
-systems. No signing, update service, release upload or publication is added.
+systems. No signing or update service is added; the release workflow only
+attaches the unsigned `.deb` to an already-published GitHub Release.
 
 ## Bundled CLI
 

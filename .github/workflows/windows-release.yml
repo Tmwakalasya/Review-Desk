@@ -11,9 +11,8 @@ on:
       - 'web/**'
       - 'scripts/prepare-desktop-cli.py'
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -80,3 +79,24 @@ jobs:
           name: review-desk-windows-unsigned
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  publish:
+    name: Attach unsigned Windows installer to release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: review-desk-windows-unsigned
+          path: dist
+
+      - name: Attach installer to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release upload "${{ github.event.release.tag_name }}" dist/*.exe --repo "${{ github.repository }}" --clobber
