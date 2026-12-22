@@ -15,7 +15,7 @@ The frontend already supports setup preview/apply, sample tutorial, review/round
 ## Missing features and remaining limitations
 
 - Drafts live in memory; only the diff display preference is persisted. App termination/restart recovery is absent. Durable drafts need an explicit storage/privacy and review-identity policy.
-- Keyboard shortcuts have no in-app discoverability panel. Broader focus restoration and screen-reader announcements need a dedicated accessibility pass.
+- Keyboard shortcuts are now listed in an expandable in-app help panel. Broader focus restoration and screen-reader announcements need a dedicated accessibility pass.
 - A DOM shim does not verify real focus order, native scrolling, text selection, pointer synthesis or assistive technology semantics.
 
 ## Untested installed-app behavior
@@ -28,4 +28,8 @@ No backend change is required for these fixes. Packaging/Linux ownership remains
 
 ## Validation
 
-`npm ci`, `npm run build`, `npm test` (38 passing), and `npm run typecheck` completed in `web/`. Generated `web/dist/main.js` is updated with the source. No installed-app test was performed.
+`npm ci`, `npm run build`, `npm test` (40 passing), and `npm run typecheck` completed in `web/`. Generated `web/dist/main.js` is updated with the source. No installed-app test was performed.
+
+## Approval parity follow-up
+
+Preserves PR #61 and supersedes it with an independent replacement targeting dev. Approval is disabled during incremental comparison and the decision handler independently rejects it. Visible guidance explains that approval covers the entire round, and the tutorial directs reviewers back to the full diff. Tests cover the disabled button, direct handler rejection, switching back to full diff and successful approval, and continued change requests in incremental view. This matches the Mac full-diff guard; it does not prove the reviewer read every line. PR #61 remains open pending replacement validation.

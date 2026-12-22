@@ -707,3 +707,43 @@ test("Escape leaves comment text and anchor intact", () => {
   assert.equal(c.state.draft.line, 3);
   assert.equal(c.state.draft.side, "old");
 });
+
+test("incremental approval is blocked by both button and handler; full diff enables approval", async () => {
+  const calls = [];
+  const c = controller((command, args) => {
+    calls.push([command, args]);
+    return Promise.resolve(command === "load_review" ? fixture().review : fixture().round);
+  });
+  install(c);
+  c.state.onlySince = true;
+  c.state.interdiff = { earlier: 1, files: [] };
+  c.renderDetails();
+  const approval = () => findAll(c.nodes.get("review-pane"), n => n.className === "approve-button")[0];
+  assert.equal(approval().disabled, true);
+  assert.match(JSON.stringify(c.nodes.get("review-pane")), /Approval applies to the entire round/);
+  await c.submitVerdict("approved");
+  assert.equal(calls.length, 0);
+  const toggle = findAll(c.nodes.get("review-pane"), n => n.type === "checkbox")[0];
+  toggle.checked = false;
+  toggle.onchange();
+  assert.equal(approval().disabled, false);
+  await c.submitVerdict("approved");
+  assert.equal(calls[0][0], "set_verdict");
+  assert.equal(calls[0][1].verdict, "approved");
+});
+
+test("incremental comparison still permits requesting changes", async () => {
+  const calls = [];
+  const c = controller((command, args) => {
+    calls.push([command, args]);
+    return Promise.resolve(command === "load_review" ? fixture().review : fixture().round);
+  });
+  install(c);
+  c.state.onlySince = true;
+  c.state.round.comments = [{ id: 1, body: "Fix this" }];
+  c.renderDetails();
+  assert.equal(findAll(c.nodes.get("review-pane"), n => n.className === "request-button")[0].disabled, false);
+  await c.submitVerdict("changes_requested");
+  assert.equal(calls[0][0], "set_verdict");
+  assert.equal(calls[0][1].verdict, "changes_requested");
+});
