@@ -269,6 +269,11 @@ private struct RoundSection: View {
                 .background(RoundedRectangle(cornerRadius: 6).fill(model.onlySinceLastRound ? Theme.accentSoft : Theme.raised))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule))
             }
+            if model.showingInterdiff {
+                Text("This comparison can omit changes from earlier rounds. Turn off Only changes since round to review the full submission before approving.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondary)
+            }
             GeneralComments()
         }
     }
@@ -490,7 +495,7 @@ private struct DecisionBar: View {
                     }
                     .buttonStyle(.primary)
                     .disabled(!model.canApprove)
-                    .help(model.canApprove ? "Accept this round (⇧⌘A)" : "In the tutorial, request a fix before approving")
+                    .help(model.canApprove ? "Accept this round (⇧⌘A)" : (model.showingInterdiff ? "Switch to the full diff before approving" : "In the tutorial, request a fix before approving"))
                 }
                 .lineLimit(1)
             }

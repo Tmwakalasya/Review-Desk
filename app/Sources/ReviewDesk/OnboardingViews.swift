@@ -320,7 +320,7 @@ struct TutorialView: View {
         case .comment: "Click + beside line 2, or use the button to draft a comment. Save it with Add comment."
         case .send: "Comments stay private until you decide. Click Request changes in the review pane to send them together."
         case .revision: "In a real project, your agent reads the decision and submits a new round. This tutorial has a scripted response ready."
-        case .compare: "Round 2 fixes the offset. Only changes since last round is on; your earlier comment stays beside the fix. Read it, then approve."
+        case .compare: "Round 2 fixes the offset. Only changes since last round is on; your earlier comment stays beside the fix. Read it, then turn off the comparison to check the full submission before approving."
         case .complete: "You read a change, requested a fix, and approved the next round. Set up a project to use this loop with your agent."
         }
     }
@@ -330,7 +330,7 @@ struct TutorialView: View {
         case .comment: Button("Comment on line 2", action: onboarding.composeTutorialComment).buttonStyle(.primary)
         case .send: Text("Request changes ↓").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
         case .revision: Button("Show agent’s revision", action: onboarding.showRevision).buttonStyle(.primary)
-        case .compare: Text("Approve when ready ↓").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
+        case .compare: Text("Switch to the full diff, then approve ↓").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
         case .complete: Button("Set up my project", action: onboarding.showSetup).buttonStyle(.primary)
         }
     }

@@ -74,6 +74,7 @@ final class OnboardingTests: XCTestCase {
         onboarding.showRevision(); XCTAssertEqual(onboarding.step, .compare)
         XCTAssertEqual(model.round?.info.number, 2); XCTAssertTrue(model.showingInterdiff)
         XCTAssertEqual(model.earlierComments.count, 1)
+        model.setOnlySinceLastRound(false)
         model.decide(.approved); XCTAssertEqual(onboarding.step, .complete)
         real.refreshList(); XCTAssertTrue(real.reviews.isEmpty)
         onboarding.endTutorial()
