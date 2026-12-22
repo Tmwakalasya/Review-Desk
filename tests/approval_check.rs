@@ -137,9 +137,11 @@ fn enforces_exact_sha_round_freshness_and_verdict() {
         .is_err()
     );
 
-    // Closed review fails closed even if previously approved? Wait: closed reviews cannot
-    // be reopened; test a separate closed review.
+    // A closed review fails closed even when its round was approved earlier.
     let closed_id = new_review(&mut store, Some(SHA_A), "v1");
+    store
+        .set_verdict(closed_id, 1, Verdict::Approved, None)
+        .unwrap();
     store.close(closed_id).unwrap();
     let closed = verify(
         &store,
