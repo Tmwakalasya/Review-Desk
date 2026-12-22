@@ -1,3 +1,4 @@
+mod cli;
 use review_desk::{bridge, store::default_path};
 use serde_json::{Value, json};
 use std::fs;
@@ -211,6 +212,10 @@ async fn setup_preview(
     agent: review_desk::init::Agent,
     command: String,
 ) -> Result<Value, String> {
+    let command = cli::resolve(
+        &command,
+        &std::env::current_exe().map_err(|e| e.to_string())?,
+    )?;
     read(json!({ "op": "setup_preview", "path": path, "agent": agent, "command": command })).await
 }
 
