@@ -41,6 +41,9 @@ For local metrics (off by default)
 
 Data lifecycle (reviewer-only)
   export ID [--output FILE]    Export one review as versioned JSON
+  evidence import-github ID [--round N] --digest HEX [--input FILE]
+                               Import a GitHub Actions workflow run JSON bound
+                               to the round's exact commit SHA and snapshot digest
 
 Other
   init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
@@ -167,6 +170,11 @@ fn run() -> Result<u8> {
             "approve" => decide(&Args::parse(rest, &["--round"], &[])?, Verdict::Approved)?,
             "close" => close(&Args::parse(rest, &[], &[])?)?,
             "export" => export_review(&Args::parse(rest, &["--output", "-o"], &[])?)?,
+            "evidence" => import_evidence(&Args::parse(
+                rest,
+                &["--round", "--digest", "--input", "-i"],
+                &[],
+            )?)?,
             "report" => write_report(&Args::parse(rest, &["--output", "-o"], &[])?)?,
             other => {
                 return Err(format!(
@@ -889,6 +897,44 @@ fn export_review(args: &Args) -> Result<()> {
     } else {
         println!("{json}");
     }
+    Ok(())
+}
+
+fn import_evidence(args: &Args) -> Result<()> {
+    let usage = "evidence import-github ID [--round N] --digest HEX [--input FILE]";
+    let [action, raw_id] = &args.positional[..] else {
+        return Err(format!("Usage: review-desk {usage}").into());
+    };
+    if action != "import-github" {
+        return Err(
+            format!("Unknown evidence action {action:?}. Usage: review-desk {usage}").into(),
+        );
+    }
+    let id: i64 = raw_id
+        .parse()
+        .map_err(|_| format!("Invalid review ID {raw_id:?}. Usage: review-desk {usage}"))?;
+    let digest = args
+        .one("--digest")?
+        .ok_or_else(|| format!("Missing --digest. Usage: review-desk {usage}"))?;
+    let payload = match args.one("--input")?.or(args.one("-i")?) {
+        Some(path) => {
+            std::fs::read_to_string(path).map_err(|error| format!("Cannot read {path}: {error}"))?
+        }
+        None => {
+            use std::io::Read;
+            let mut buffer = String::new();
+            std::io::stdin().read_to_string(&mut buffer)?;
+            buffer
+        }
+    };
+    let run = review_desk::github_actions::parse_workflow_run(&payload)?;
+    let mut store = Store::open_default()?;
+    let round = round_to_write(&store, id, number("--round", args.one("--round")?)?)?;
+    let evidence_id = store.add_github_actions_evidence(id, round, digest, &run)?;
+    println!(
+        "Imported GitHub Actions run {} ({}: {}) onto review #{id}, round {round} (evidence #{evidence_id}; unverified local JSON import).",
+        run.run_id, run.check_name, run.result
+    );
     Ok(())
 }
 

@@ -940,6 +940,69 @@ impl Store {
         Ok(id)
     }
 
+    /// Record a GitHub Actions workflow run bound strictly to the round's exact
+    /// commit SHA (`head`) and `snapshot_digest`. Always stores `verified = 0`
+    /// because offline JSON imports are not cryptographically attested.
+    pub fn add_github_actions_evidence(
+        &mut self,
+        review_id: i64,
+        round: i64,
+        expected_digest: &str,
+        run: &crate::github_actions::ImportedRun,
+    ) -> Result<i64> {
+        let digest = nonempty_evidence(expected_digest, "digest")?;
+        let run_sha =
+            crate::github_actions::normalize_sha(&run.head_sha, "GitHub Actions head_sha")?;
+        let check_name = nonempty_evidence(&run.check_name, "check")?;
+        let result = nonempty_evidence(&run.result, "result")?;
+        let run_id = nonempty_evidence(&run.run_id, "run_id")?;
+        if run.started_at < 0 || run.finished_at < run.started_at {
+            return Err("Evidence times must be non-negative and finish after they start.".into());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review(&tx, review_id)?;
+        let round_info = round_on_screen(&review, round)?;
+        let Some(round_head) = round_info.head.as_deref() else {
+            return Err(format!(
+                "Round {} of review #{review_id} has no recorded commit SHA; cannot bind GitHub Actions run.",
+                round_info.number
+            )
+            .into());
+        };
+        let round_sha = crate::github_actions::normalize_sha(round_head, "Round head commit SHA")?;
+        if run_sha != round_sha {
+            return Err(format!(
+                "GitHub Actions run commit ({run_sha}) does not match round {} commit ({round_sha}).",
+                round_info.number
+            )
+            .into());
+        }
+        let Some(round_digest) = round_info.snapshot_digest.as_deref() else {
+            return Err(format!(
+                "Round {} of review #{review_id} has no snapshot digest; cannot bind GitHub Actions run.",
+                round_info.number
+            )
+            .into());
+        };
+        if digest != round_digest {
+            return Err(format!(
+                "Provided snapshot digest ({digest}) does not match round {} digest ({round_digest}).",
+                round_info.number
+            )
+            .into());
+        }
+        tx.execute(
+            "INSERT INTO evidence (round_id, digest, provider, check_name, result, started_at, finished_at, provenance, run_id, verified)
+             VALUES (?1, ?2, 'github_actions', ?3, ?4, ?5, ?6, 'github_actions', ?7, 0)",
+            params![round_info.id, digest, check_name, result, run.started_at, run.finished_at, run_id],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// Comment on round `round`, which must still be the latest and undecided.
     /// Returns the comment ID.
     pub fn add_comment(&mut self, review_id: i64, round: i64, comment: &NewComment) -> Result<i64> {
@@ -1856,12 +1919,7 @@ fn attention_signals(
 
     let reported_failures = evidence
         .iter()
-        .filter(|item| {
-            matches!(
-                item.result.trim().to_ascii_lowercase().as_str(),
-                "failed" | "failure" | "error" | "cancelled" | "canceled" | "timed_out"
-            )
-        })
+        .filter(|item| crate::github_actions::is_failure_result(&item.result))
         .count();
     if reported_failures > 0 {
         add(
