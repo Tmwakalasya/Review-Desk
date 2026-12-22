@@ -21,11 +21,12 @@ function controller(bridge, options = {}) {
     setSelectionRange() {}
     get childElementCount() { return this.children.length; }
   }
+  const documentListeners = {};
   const document = {
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element(id)); return nodes.get(id); },
     querySelector() { return null; },
     createElement(tag) { return new Element(tag); }, createTextNode(value) { return String(value); },
-    addEventListener() {}, activeElement: undefined,
+    addEventListener(type, listener) { documentListeners[type] = listener; }, activeElement: undefined,
   };
   const confirm = options.confirm ?? (() => true);
   const context = vm.createContext({ ...transforms, document, HTMLTextAreaElement: Element, HTMLInputElement: Element,
@@ -34,7 +35,7 @@ function controller(bridge, options = {}) {
   const source = fs.readFileSync(new URL("../dist/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/, "").replace(/^void refresh\(\);$/m, "");
   vm.runInContext(source + "\nglobalThis.api = {state, expandedGeneratedFiles, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate};", context);
-  return { ...context.api, nodes, Element };
+  return { ...context.api, nodes, Element, documentListeners };
 }
 function fixture(id = 1, number = 1) {
   const info = { number, id: number };
@@ -676,4 +677,33 @@ test("populated inbox has a neutral prompt and exposes onboarding", async () => 
   const actions = c.nodes.get("desk-actions");
   assert.equal(findAll(actions, n => n.children?.includes("Try sample")).length, 1);
   assert.equal(findAll(actions, n => n.children?.includes("Set up project")).length, 1);
+});
+
+
+test("pending inbox refresh cannot replace setup or tutorial", async () => {
+  for (const page of ["setup", "tutorial"]) {
+    let resolve;
+    const c = controller(() => new Promise(done => { resolve = done; }));
+    const pending = c.refresh();
+    c.state.page = page;
+    const before = c.nodes.get("review-pane")?.rebuilds;
+    resolve([]);
+    await pending;
+    assert.equal(c.state.page, page);
+    assert.equal(c.nodes.get("review-pane")?.rebuilds, before);
+    assert.equal(c.state.loading, false);
+  }
+});
+
+test("Escape leaves comment text and anchor intact", () => {
+  const c = controller(() => {}); install(c);
+  c.state.draft = { body: "unsaved feedback", path: "file", line: 3, side: "old" };
+  const target = new c.Element("textarea");
+  let blurred = false;
+  target.blur = () => { blurred = true; };
+  c.documentListeners.keydown({ target, key: "Escape", preventDefault() {} });
+  assert.equal(blurred, true);
+  assert.equal(c.state.draft.body, "unsaved feedback");
+  assert.equal(c.state.draft.line, 3);
+  assert.equal(c.state.draft.side, "old");
 });
