@@ -3,6 +3,8 @@ name: Linux desktop
 on:
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -69,3 +71,24 @@ jobs:
           name: review-desk-linux-ubuntu-24.04-x64-unsigned
           path: src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error
+
+  publish:
+    name: Attach unsigned Debian package to release
+    if: github.event_name == 'release'
+    needs: debian
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download Debian package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: review-desk-linux-ubuntu-24.04-x64-unsigned
+          path: dist
+
+      - name: Attach Debian package to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release upload "${{ github.event.release.tag_name }}" dist/*.deb --repo "${{ github.repository }}" --clobber
