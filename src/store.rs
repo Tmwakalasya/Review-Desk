@@ -630,12 +630,19 @@ impl Store {
     /// Export all stored data belonging to one review. This is a read-only
     /// operation and never changes approval, verdict, or audit state.
     pub fn export_review(&self, id: i64) -> Result<ReviewExport> {
+        self.export_review_after_read(id, || {})
+    }
+
+    fn export_review_after_read(&self, id: i64, after_read: impl FnOnce()) -> Result<ReviewExport> {
+        let tx = self.conn.unchecked_transaction()?;
         let review = self.review(id)?;
+        after_read();
         let rounds = review
             .rounds
             .iter()
             .map(|round| self.round_stored(id, Some(round.number)))
             .collect::<Result<Vec<_>>>()?;
+        tx.commit()?;
         Ok(ReviewExport {
             format: "review-desk.review-export",
             version: 1,
@@ -1911,6 +1918,46 @@ fn nonempty_evidence<'a>(value: &'a str, label: &str) -> Result<&'a str> {
 mod tests {
     use super::resolve_default_path;
     use std::path::PathBuf;
+
+    #[test]
+    fn export_keeps_snapshot_when_another_connection_deletes_review() {
+        use super::*;
+        let path =
+            std::env::temp_dir().join(format!("rd-export-snapshot-{}.db", std::process::id()));
+        let mut store = Store::open(&path).unwrap();
+        let snapshot = Snapshot {
+            root: "/missing".into(),
+            branch: None,
+            head: None,
+            base: "base".into(),
+            files: vec![],
+        };
+        let id = store
+            .create_review(
+                &NewReview {
+                    title: "snapshot",
+                    request: None,
+                    look_for: &[],
+                    agent: None,
+                    summary: None,
+                    session: None,
+                },
+                &snapshot,
+            )
+            .unwrap();
+        let mut writer = Store::open(&path).unwrap();
+        let exported = store
+            .export_review_after_read(id, || {
+                writer.delete_review(id).unwrap();
+            })
+            .unwrap();
+        assert_eq!(exported.rounds.len(), 1);
+        assert_eq!(exported.review.title, "snapshot");
+        assert!(store.review(id).is_err());
+        drop(writer);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
