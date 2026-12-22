@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://tmwakalasya.github.io/Review-Desk/#stage-panel-demo"><strong>Try the browser demo</strong></a> ·
-  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/latest">Download for Mac</a> ·
+  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">Download for Mac (v0.8.0)</a> ·
   <a href="#install">Get started</a>
 </p>
 
