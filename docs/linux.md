@@ -16,8 +16,9 @@ npm --prefix web ci
 npm --prefix web run typecheck
 npm --prefix web test
 npm --prefix web run build
-cargo test --manifest-path src-tauri/Cargo.toml
-npx --prefix web tauri build --config src-tauri/tauri.conf.json --bundles deb
+python3 scripts/prepare-desktop-cli.py
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+npx --prefix web tauri build --config src-tauri/tauri.conf.json --bundles deb -- --locked
 ```
 
 Tauri automatically merges `src-tauri/tauri.linux.conf.json` on Linux. The
@@ -30,9 +31,7 @@ See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and
 Install with `sudo apt install ./src-tauri/target/release/bundle/deb/*.deb`.
 Launch Review Desk from the desktop menu. A graphical session with WebKitGTK 4.1
 is required. CI installs the package but does not launch a graphical session.
-The desktop embeds the Rust library, not the `review-desk` CLI; install the CLI
-separately with `cargo install --path . --locked` for shell/MCP integrations and
-ensure it is on the invoking agent's PATH.
+The package includes `/usr/bin/review-desk`; Rust is only needed to build from source.
 
 ## Acceptance still required
 
@@ -51,3 +50,16 @@ ARM64, older Ubuntu releases, other distributions, RPM, AppImage and Flatpak
 remain unvalidated. Build on the oldest supported distribution before broadening
 compatibility claims: newer glibc/WebKit build dependencies can exclude older
 systems. No signing, update service, release upload or publication is added.
+
+## Bundled CLI
+
+The installer includes the CLI beside the desktop executable (on Debian, both
+are in `/usr/bin`). Default project setup resolves this installed CLI to an
+absolute path and uses the desktop database, including `REVIEW_DESK_DB`. An
+explicit external CLI path is preserved. A missing bundled CLI produces an error
+instead of silently selecting another installation from PATH. Existing project
+configuration is changed only through the normal preview/apply flow.
+
+Source builds require Python 3 to stage the native CLI before Tauri compilation.
+CI checks the installed CLI path and runs `--help`; graphical OS runtime acceptance
+remains required. Windows/Linux runtime tests were not run on the macOS development host.

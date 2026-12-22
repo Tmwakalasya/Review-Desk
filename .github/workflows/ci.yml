@@ -150,11 +150,14 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      - name: Stage bundled CLI
+        run: python scripts/prepare-desktop-cli.py
+
       - name: Check Tauri backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Test Tauri backend
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Compile Tauri application without bundling
-        run: npx --prefix web tauri build --config src-tauri/tauri.conf.json --no-bundle
+        run: npx --prefix web tauri build --config src-tauri/tauri.conf.json --no-bundle -- --locked

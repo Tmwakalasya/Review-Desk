@@ -41,13 +41,16 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+      - name: Stage bundled CLI
+        run: python3 scripts/prepare-desktop-cli.py
+
       - name: Check and test desktop backend
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build Debian package
-        run: npx --prefix web tauri build --config src-tauri/tauri.conf.json --bundles deb
+        run: npx --prefix web tauri build --config src-tauri/tauri.conf.json --bundles deb -- --locked
       - name: Inspect and install package
         run: |
           packages=(src-tauri/target/release/bundle/deb/*.deb)
@@ -56,6 +59,9 @@ jobs:
           dpkg-deb --contents "${packages[0]}"
           sudo apt-get install -y "./${packages[0]}"
           command -v review-desk-desktop
+          test -x /usr/bin/review-desk
+          /usr/bin/review-desk --help
+          dpkg-deb --contents "${packages[0]}" | grep -E "/usr/bin/review-desk$"
           dpkg-deb --contents "${packages[0]}" | grep -E "/share/applications/.*\.desktop$"
       - name: Upload unsigned Debian package
         uses: actions/upload-artifact@v4
