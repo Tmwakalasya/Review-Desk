@@ -392,6 +392,8 @@ async function refresh(): Promise<void> {
   clearError();
   try {
     const reviews = await invoke<ReviewSummary[]>("list_reviews", { all: true });
+    // The user may have entered onboarding while the inbox request was pending.
+    if (state.page !== "desk") return;
     state.reviews = reviews;
     let selectionCleared = false;
     if (state.selectedId && !reviews.some(review => review.id === state.selectedId)) {
@@ -564,7 +566,7 @@ function renderDetails(): void {
     const message = review.status === "approved"
       ? "Sample review complete. Exit tutorial when you're ready to return to your inbox."
       : review.rounds.length > 1
-        ? "The simulated agent submitted round 2. Compare changes since round 1, then approve when ready."
+        ? "The simulated agent submitted round 2. Compare changes since round 1, then turn off Changes since round to inspect the full diff before approving."
         : review.status === "changes_requested"
           ? "You requested changes on round 1. Show the simulated agent's revision to continue."
           : round.comments.length > 0
@@ -672,7 +674,7 @@ function renderDetails(): void {
   const actions = el("div", "review-actions");
   const approve = withText("button", "approve-button", "Approve");
   approve.type = "button";
-  approve.disabled = writing || !canDecide();
+  approve.disabled = writing || !canDecide() || state.onlySince;
   approve.onclick = () => { void submitVerdict("approved"); };
   const request = withText("button", "request-button", "Request changes");
   request.type = "button";
@@ -694,6 +696,7 @@ function renderDetails(): void {
     actions.append(remove);
   }
   root.append(actions);
+  if (state.onlySince) root.append(withText("p", "muted", "Approval applies to the entire round. Turn off Changes since round to inspect the full diff before approving. You can still request changes from this comparison."));
   const files = el("div", "file-list");
   for (const source of visibleFiles()) {
     const file = { ...source, viewed: round.files.find(item => item.path === source.path)?.viewed ?? false, change: "kind" in source ? source.kind : source.change };
@@ -774,6 +777,10 @@ async function submitVerdict(verdict: Verdict): Promise<void> {
   const review = state.review;
   const round = state.round;
   if (writing || !review || !round || !canDecide() || (verdict === "changes_requested" && round.comments.length === 0) || protectDraft()) return;
+  if (verdict === "approved" && state.onlySince) {
+    showError("Switch to the full diff before approving the entire round.");
+    return;
+  }
   writing = true;
   ++readGeneration;
   renderDetails();
@@ -1146,11 +1153,12 @@ function manualRefresh(): void {
 byId<HTMLButtonElement>("refresh").onclick = manualRefresh;
 document.addEventListener("keydown", event => {
   if (event.target instanceof HTMLTextAreaElement) {
-    if (event.key === "Escape" && !writing) { state.draft = { body: "" }; renderDetails(); renderDiff(); }
+    if (event.key === "Escape") { event.preventDefault(); (event.target as HTMLTextAreaElement).blur(); }
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submitComment(); }
     return;
   }
   if (event.target instanceof HTMLInputElement || (typeof HTMLSelectElement !== "undefined" && event.target instanceof HTMLSelectElement)) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   if (event.key === "r") { event.preventDefault(); manualRefresh(); }
   if (state.page === "setup") return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -1159,6 +1167,7 @@ document.addEventListener("keydown", event => {
     const next = event.key === "ArrowDown" ? index + 1 : index - 1;
     if (files[next]) {
       if (protectDraft()) return;
+      event.preventDefault();
       state.selectedFile = files[next].path;
       renderDetails();
       renderDiff();
@@ -1180,3 +1189,7 @@ setupButton.onclick = () => {
   renderSetup();
 };
 byId<HTMLElement>("desk-actions").append(sampleButton, setupButton);
+
+const shortcutHelp = el("details");
+shortcutHelp.append(withText("summary", "", "Keyboard shortcuts"), withText("p", "muted", "Outside text fields: ↑/↓ select files; R refreshes. In a comment: Ctrl+Enter (⌘+Enter on Mac) submits; Escape leaves the field and keeps your draft."));
+byId<HTMLElement>("desk-actions").append(shortcutHelp);
