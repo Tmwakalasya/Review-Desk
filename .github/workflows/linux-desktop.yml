@@ -90,5 +90,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # GitHub stores release asset names with spaces replaced by dots, so rename
+          # explicitly: the published file is Review.Desk_<version>_amd64.deb, which is
+          # what docs/index.html tells people to run `sudo apt install ./Review.Desk_*.deb` on.
+          for f in dist/*.deb; do
+            [ -e "$f" ] || continue
+            mv "$f" "${f// /.}"
+          done
           ls -l dist
           gh release upload "${{ github.event.release.tag_name }}" dist/*.deb --repo "${{ github.repository }}" --clobber
