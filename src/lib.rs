@@ -13,6 +13,7 @@ pub mod report;
 pub mod snapshot;
 pub mod store;
 pub mod tutorial;
+pub mod web_server;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

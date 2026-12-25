@@ -306,6 +306,32 @@ async fn delete_review(id: i64) -> Result<Value, String> {
     run_bridge(database, delete_review_request(id)).await
 }
 
+#[tauri::command]
+async fn export_review(
+    id: i64,
+    tutorial: Option<bool>,
+    state: tauri::State<'_, TutorialState>,
+) -> Result<Value, String> {
+    run_for_mode(tutorial, &state, json!({ "op": "export_review", "id": id })).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn capture_folder(
+    path: String,
+    base: Option<String>,
+    title: Option<String>,
+    review_id: Option<i64>,
+) -> Result<Value, String> {
+    read(json!({
+        "op": "capture_folder",
+        "path": path,
+        "base": base,
+        "title": title,
+        "review_id": review_id,
+    }))
+    .await
+}
+
 #[tauri::command(rename_all = "snake_case")]
 #[allow(clippy::too_many_arguments)]
 async fn add_comment(
@@ -394,6 +420,8 @@ fn main() {
             agent_guide,
             close_review,
             delete_review,
+            export_review,
+            capture_folder,
             add_comment,
             delete_comment,
             set_viewed,

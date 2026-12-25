@@ -1,17 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  annotateUnifiedIntraline,
+  buildExpandedDiff,
+  buildFileTree,
   camelize,
+  computeIntralineDiff,
+  countPatchLines,
+  detectLanguage,
   extendDraftRange,
+  extractSourceLines,
   formatCommentRange,
+  formatFeedbackPrompt,
   isCommentableDiffRow,
   isGeneratedOrLockfile,
   matchesSideComment,
   matchesUnifiedComment,
+  mergeSyntaxAndIntraline,
+  parseCommentBody,
   parsePatch,
   sideCellTarget,
   sideCellTooltip,
   toSideBySide,
+  tokenizeSyntax,
   unifiedRowTarget,
   unifiedRowTooltip,
 } from "../dist/transform.js";
@@ -273,4 +284,123 @@ test("range comments anchor cleanly at endLine in unified and side-by-side modes
   assert.equal(matchesSideComment(rem2, "left", oldRange), true);
   assert.equal(matchesSideComment(rem2, "right", oldRange), false);
   assert.equal(matchesSideComment(add2, "right", { endLine: 22, side: "new" }), false);
+});
+
+test("computeIntralineDiff highlights changed tokens and falls back on full rewrites", () => {
+  const diff = computeIntralineDiff(
+    "const start = page * pageSize;",
+    "const start = (page - 1) * pageSize;",
+  );
+  assert.equal(diff.oldSegments.map(s => s.text).join(""), "const start = page * pageSize;");
+  assert.equal(diff.newSegments.map(s => s.text).join(""), "const start = (page - 1) * pageSize;");
+  assert.ok(diff.newSegments.some(s => s.changed && s.text.includes("1")));
+  assert.ok(diff.newSegments.some(s => !s.changed && s.text.includes("const start = ")));
+
+  // Completely dissimilar lines suppress redundant full-line intraline highlights.
+  const rewritten = computeIntralineDiff("alpha()", "1234567890 + xyz");
+  assert.equal(rewritten.oldSegments.every(s => !s.changed), true);
+  assert.equal(rewritten.newSegments.every(s => !s.changed), true);
+});
+
+test("annotateUnifiedIntraline pairs consecutive removed/added blocks", () => {
+  const rows = parsePatch("@@ -1,2 +1,2 @@\n-const limit = 10;\n+const limit = 25;\n return limit;\n");
+  const annotated = annotateUnifiedIntraline(rows);
+  assert.ok(annotated[1].segments?.some(s => s.changed && s.text === "10"));
+  assert.ok(annotated[2].segments?.some(s => s.changed && s.text === "25"));
+  assert.equal(annotated[3].segments, undefined);
+});
+
+test("tokenizeSyntax supports multiple languages and reconstructs lines verbatim", () => {
+  const samples = [
+    ["src/app.ts", 'export async function load(id: number): Promise<User> { return fetch(`/u/${id}`); } // ok'],
+    ["src/lib.rs", '#[derive(Debug)] pub fn handle(count: usize) -> Result<String> { Ok("hi".into()) }'],
+    ["scripts/run.py", '@dataclass\ndef parse(n: int = 42): # comment'],
+    ["config.json", '  "timeoutMs": 3000, "enabled": true'],
+    ["query.sql", "SELECT id, name FROM reviews WHERE status = 'approved' -- done"],
+    ["main.go", 'func main() { fmt.Println("hello") }'],
+    ["App.swift", 'struct DeskView: View { let count: Int = 5 }'],
+  ];
+  for (const [path, line] of samples) {
+    const tokens = tokenizeSyntax(line, path);
+    assert.equal(tokens.map(t => t.text).join(""), line, `verbatim reconstruction for ${path}`);
+    assert.ok(tokens.some(t => t.kind !== "plain"), `expected syntax tokens for ${path}`);
+  }
+  assert.equal(detectLanguage("src/main.rs"), "rust");
+  assert.equal(detectLanguage("src/ui.tsx"), "js");
+  assert.equal(detectLanguage("Dockerfile"), "shell");
+
+  // Merging syntax + intraline preserves both kinds and changed flags.
+  const tokens = tokenizeSyntax("const limit = 25;", "app.ts");
+  const { newSegments } = computeIntralineDiff("const limit = 10;", "const limit = 25;");
+  const merged = mergeSyntaxAndIntraline(tokens, newSegments);
+  assert.equal(merged.map(s => s.text).join(""), "const limit = 25;");
+  assert.ok(merged.some(s => s.text === "25" && s.kind === "number" && s.changed));
+  assert.ok(merged.some(s => s.text === "const" && s.kind === "keyword" && !s.changed));
+});
+
+test("buildFileTree compacts single-child directories and sorts dirs before files", () => {
+  const tree = buildFileTree([
+    { path: "README.md", change: "modified", viewed: true, added: 2, removed: 1, comments: 0 },
+    { path: "src/components/diff/view.ts", change: "added", viewed: false, added: 40, removed: 0, comments: 2 },
+    { path: "src/components/diff/style.css", change: "modified", viewed: false, added: 5, removed: 3, comments: 0 },
+    { path: "Cargo.toml", change: "modified", viewed: false, added: 1, removed: 0, comments: 0 },
+  ]);
+  assert.equal(tree[0].kind, "dir");
+  assert.equal(tree[0].name, "src/components/diff");
+  assert.deepEqual(tree[0].children.map(c => c.name), ["style.css", "view.ts"]);
+  assert.deepEqual(tree.slice(1).map(c => c.name), ["Cargo.toml", "README.md"]);
+  assert.deepEqual(countPatchLines("@@ -1,2 +1,3 @@\n-old\n+new1\n+new2\n ctx\n"), { added: 2, removed: 1 });
+});
+
+test("buildExpandedDiff exposes gaps and reveals context lines on demand", () => {
+  const after = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+  const patch = "@@ -5,2 +5,2 @@\n-line 5\n+LINE 5\n line 6\n";
+  const collapsed = buildExpandedDiff(patch, after, after, new Map());
+  assert.equal(collapsed[0].kind, "gap");
+  assert.equal(collapsed[0].gap.position, "top");
+  assert.equal(collapsed[0].gap.count, 4);
+  assert.equal(collapsed.at(-1).kind, "gap");
+  assert.equal(collapsed.at(-1).gap.position, "bottom");
+  assert.equal(collapsed.at(-1).gap.count, 6);
+
+  const expanded = buildExpandedDiff(patch, after, after, new Map([[collapsed[0].gap.id, 4]]));
+  assert.equal(expanded[0].kind, "row");
+  assert.equal(expanded[0].row.newLine, 1);
+  assert.equal(expanded[0].row.text, "line 1");
+});
+
+test("parseCommentBody splits prose and suggestion blocks and extractSourceLines pulls exact lines", () => {
+  const body = "Fix off-by-one:\n```suggestion\nconst start = (page - 1) * pageSize;\n```\nThanks!";
+  const parts = parseCommentBody(body);
+  assert.deepEqual(parts, [
+    { kind: "text", text: "Fix off-by-one:" },
+    { kind: "suggestion", code: "const start = (page - 1) * pageSize;" },
+    { kind: "text", text: "Thanks!" },
+  ]);
+  const extracted = extractSourceLines({ after: "a\nb\nc\nd\n" }, 2, 3, "new");
+  assert.equal(extracted, "b\nc");
+});
+
+test("formatFeedbackPrompt builds agent-ready Markdown with ordered comments and code context", () => {
+  const md = formatFeedbackPrompt({
+    reviewId: 4,
+    reviewTitle: "Keep drafts when switching rooms",
+    repoRoot: "/repo/sideband",
+    branch: "feat/drafts",
+    roundNumber: 2,
+    request: "Don't lose drafts when switching rooms.",
+    files: [
+      { path: "src/rooms.ts", after: "line 1\nline 2\nconst x = take() as string;\nline 4\nline 5\n" },
+    ],
+    comments: [
+      { id: 2, path: "src/rooms.ts", line: 3, side: "new", body: "Remove the cast." },
+      { id: 1, body: "Add a regression test." },
+    ],
+  });
+  assert.ok(md.includes("# Review Feedback · #4 Keep drafts when switching rooms"));
+  assert.ok(md.includes("## 1. General"));
+  assert.ok(md.includes("## 2. src/rooms.ts:3"));
+  assert.ok(md.includes("> 3 | const x = take() as string;"));
+  assert.ok(md.includes("Remove the cast."));
+  assert.ok(md.indexOf("## 1. General") < md.indexOf("## 2. src/rooms.ts:3"));
 });

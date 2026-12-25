@@ -29,13 +29,45 @@ function controller(bridge, options = {}) {
     addEventListener(type, listener) { documentListeners[type] = listener; }, activeElement: undefined,
   };
   const confirm = options.confirm ?? (() => true);
-  const context = vm.createContext({ ...transforms, document, HTMLTextAreaElement: Element, HTMLInputElement: Element,
-    window: { __TAURI__: { core: { invoke: bridge } }, confirm }, localStorage: { getItem() { return null; }, setItem() {} },
-    navigator: {}, performance: { now: () => Date.now() }, setInterval() {}, console });
+  const storage = new Map();
+  const localStorage = {
+    getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+    setItem(k, v) { storage.set(k, String(v)); },
+    removeItem(k) { storage.delete(k); },
+  };
+  let copiedText = "";
+  const navigator = {
+    clipboard: {
+      writeText(v) { copiedText = String(v); return Promise.resolve(); },
+    },
+  };
+  const windowObj = options.browserMode
+    ? { confirm }
+    : { __TAURI__: { core: { invoke: bridge } }, confirm };
+  const context = vm.createContext({
+    ...transforms,
+    document: { ...document, documentElement: new Element("html") },
+    HTMLTextAreaElement: Element,
+    HTMLInputElement: Element,
+    window: windowObj,
+    fetch: options.fetch,
+    localStorage,
+    navigator,
+    performance: { now: () => Date.now() },
+    setInterval() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    console,
+  });
   const source = fs.readFileSync(new URL("../dist/main.js", import.meta.url), "utf8")
-    .replace(/^import .*;\n/, "").replace(/^void refresh\(\);$/m, "");
-  vm.runInContext(source + "\nglobalThis.api = {state, expandedGeneratedFiles, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate};", context);
-  return { ...context.api, nodes, Element, documentListeners };
+    .replace(/^import .*;\n/, "")
+    .replace(/^void bootstrap\(\);$/m, "");
+  vm.runInContext(
+    source +
+      "\nglobalThis.api = {state, expandedGeneratedFiles, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate, toggleTheme, copyFeedbackPrompt, insertSuggestionIntoDraft, captureLocalFolder, openPalette, invoke, setBrowserToken};",
+    context,
+  );
+  return { ...context.api, nodes, Element, documentListeners, storage, getCopied: () => copiedText };
 }
 function fixture(id = 1, number = 1) {
   const info = { number, id: number };
@@ -674,9 +706,10 @@ test("populated inbox has a neutral prompt and exposes onboarding", async () => 
   await c.refresh();
   assert.equal(findAll(c.nodes.get("review-pane"), n => n.children?.includes("Loading…")).length, 0);
   assert.equal(findAll(c.nodes.get("review-pane"), n => n.children?.includes("Select a review")).length, 1);
-  const actions = c.nodes.get("desk-actions");
-  assert.equal(findAll(actions, n => n.children?.includes("Try sample")).length, 1);
-  assert.equal(findAll(actions, n => n.children?.includes("Set up project")).length, 1);
+  assert.equal(c.state.railTab, "inbox");
+  assert.equal(typeof c.nodes.get("try-sample-btn").onclick, "function");
+  assert.equal(typeof c.nodes.get("setup-project-btn").onclick, "function");
+  assert.equal(typeof c.nodes.get("open-capture-btn").onclick, "function");
 });
 
 
@@ -746,4 +779,92 @@ test("incremental comparison still permits requesting changes", async () => {
   await c.submitVerdict("changes_requested");
   assert.equal(calls[0][0], "set_verdict");
   assert.equal(calls[0][1].verdict, "changes_requested");
+});
+
+test("browser HTTP transport posts to /api/<cmd>, sends token header, camelizes ok, and throws on errors", async () => {
+  const requests = [];
+  const c = controller(null, {
+    browserMode: true,
+    fetch: async (url, init) => {
+      requests.push({ url, init });
+      if (url === "/api/list_reviews") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: [{ id: 7, title: "Local", repo_root: "/repo", status: "needs_review", rounds: 1, files: 2 }] }),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        json: async () => ({ error: "Stale round rejected" }),
+      };
+    },
+  });
+  c.setBrowserToken("secret-token");
+  const list = await c.invoke("list_reviews", { all: true });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].repoRoot, "/repo");
+  assert.equal(requests[0].url, "/api/list_reviews");
+  assert.equal(requests[0].init.method, "POST");
+  assert.equal(requests[0].init.credentials, "same-origin");
+  assert.equal(requests[0].init.headers["X-Review-Desk-Token"], "secret-token");
+
+  await assert.rejects(() => c.invoke("set_verdict", { id: 7 }), /Stale round rejected/);
+});
+
+test("theme toggle, inline suggestion insertion, durable draft storage, and 1-click copy feedback", async () => {
+  const c = controller(() => Promise.resolve({}));
+  const data = fixture();
+  data.round.files[0].patch = "@@ -1,2 +1,2 @@\n-const limit = 10;\n+const limit = 25;\n return limit;\n";
+  data.round.files[0].after = "const limit = 25;\nreturn limit;\n";
+  data.round.comments = [{ id: 1, path: "file", line: 1, side: "new", body: "Use a named constant.", createdAt: 1 }];
+  install(c, data);
+
+  // Theme toggles dark -> light -> dark and persists.
+  assert.equal(c.state.theme, "dark");
+  c.toggleTheme();
+  assert.equal(c.state.theme, "light");
+  assert.equal(c.storage.get("review-desk-theme"), "light");
+  c.toggleTheme();
+  assert.equal(c.state.theme, "dark");
+
+  // Inline suggestion prefills source lines and persists draft to localStorage.
+  c.targetComment("file", 1, "new");
+  c.insertSuggestionIntoDraft();
+  assert.ok(c.state.draft.body.includes("```suggestion\nconst limit = 25;\n```"));
+  assert.ok(c.storage.get("review-desk-draft:desk:1:1").includes("const limit = 25;"));
+
+  // Inline composer renders inside diff-pane.
+  c.renderDiff();
+  assert.ok(JSON.stringify(c.nodes.get("diff-pane")).includes("Comment on file:1 (current)"));
+
+  // Copy feedback prompt copies structured Markdown.
+  await c.copyFeedbackPrompt();
+  assert.ok(c.getCopied().includes("# Review Feedback · #1 Review"));
+  assert.ok(c.getCopied().includes("Use a named constant."));
+});
+
+test("command palette and single-key shortcuts navigate files, views, and modals", () => {
+  const c = controller(() => Promise.resolve({}));
+  const data = fixture();
+  data.round.files = [
+    { path: "a.ts", change: "modified", patch: "@@ -1 +1 @@\n-a\n+b\n", viewed: false },
+    { path: "b.ts", change: "modified", patch: "@@ -1 +1 @@\n-c\n+d\n", viewed: false },
+  ];
+  install(c, data);
+  c.state.selectedFile = "a.ts";
+
+  c.documentListeners.keydown({ key: "j", target: {}, preventDefault() {} });
+  assert.equal(c.state.selectedFile, "b.ts");
+  c.documentListeners.keydown({ key: "k", target: {}, preventDefault() {} });
+  assert.equal(c.state.selectedFile, "a.ts");
+  c.documentListeners.keydown({ key: "u", target: {}, preventDefault() {} });
+  assert.equal(c.state.diffMode, "side-by-side");
+  c.documentListeners.keydown({ key: "[", target: {}, preventDefault() {} });
+  assert.equal(c.state.railCollapsed, true);
+  c.documentListeners.keydown({ key: "k", metaKey: true, target: {}, preventDefault() {} });
+  assert.equal(c.state.modal, "palette");
+  c.documentListeners.keydown({ key: "Escape", target: {}, preventDefault() {} });
+  assert.equal(c.state.modal, "none");
 });

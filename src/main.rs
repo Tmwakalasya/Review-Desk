@@ -1,7 +1,9 @@
 use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
-use review_desk::{AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot};
+use review_desk::{
+    AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot, web_server,
+};
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,8 @@ For agents
   guide                        How an agent should use Review Desk
 
 For reviewers
+  ui [--port N] [--no-open] [--repo PATH] [--base REV] [--db PATH]
+                               Open the local browser UI on 127.0.0.1
   list [--all]                 Open reviews (--all includes approved and closed)
   show ID [--round N] [--diff] A review, its files and comments
   interdiff ID [--round N]     What changed since the previous round
@@ -158,6 +162,11 @@ fn run() -> Result<u8> {
                 &[],
             )?)?,
             "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
+            "ui" => run_ui(&Args::parse(
+                rest,
+                &["--port", "--repo", "--base", "--db"],
+                &["--no-open"],
+            )?)?,
             "list" => list(&Args::parse(rest, &[], &["--all"])?)?,
             "show" => show(&Args::parse(rest, &["--round"], &["--diff"])?)?,
             "interdiff" => show_interdiff(&Args::parse(rest, &["--round"], &[])?)?,
@@ -590,6 +599,92 @@ fn feedback(args: &Args) -> Result<u8> {
         }
         thread::sleep(Duration::from_secs(2));
     }
+}
+
+fn run_ui(args: &Args) -> Result<()> {
+    if !args.positional.is_empty() {
+        return Err(
+            "Usage: review-desk ui [--port N] [--no-open] [--repo PATH] [--base REV] [--db PATH]"
+                .into(),
+        );
+    }
+    let port = match args.one("--port")? {
+        Some(raw) => raw
+            .parse::<u16>()
+            .map_err(|_| format!("--port expects a port number (0-65535), got {raw:?}"))?,
+        None => 0,
+    };
+    let db = match args.one("--db")? {
+        Some(path) => PathBuf::from(path),
+        None => default_path()?,
+    };
+    let base = args.one("--base")?.map(str::to_owned);
+    let explicit_repo = args.one("--repo")?;
+    let mut default_repo: Option<PathBuf> = None;
+    let mut initial_review_id: Option<i64> = None;
+
+    if let Some(repo_arg) = explicit_repo {
+        let root = snapshot::repository_root(Path::new(repo_arg))?;
+        default_repo = Some(root.clone());
+        let resolved_base = snapshot::resolve_base(&root, base.as_deref())?;
+        let captured = snapshot::capture(&root, &resolved_base)?;
+        if !captured.files.is_empty() {
+            let repo_name = root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("repository");
+            let title = match &captured.branch {
+                Some(branch) => format!("Local review · {branch}"),
+                None => format!("Local review · {repo_name}"),
+            };
+            let id = Store::open(&db)?.create_review(
+                &NewReview {
+                    title: &title,
+                    request: None,
+                    look_for: &[],
+                    agent: Some("local"),
+                    summary: Some("Captured directly from the local working tree."),
+                    session: None,
+                },
+                &captured,
+            )?;
+            initial_review_id = Some(id);
+            println!(
+                "Captured review #{id} ({} file{}) from {}",
+                captured.files.len(),
+                if captured.files.len() == 1 { "" } else { "s" },
+                root.display()
+            );
+        } else {
+            println!(
+                "Working tree in {} matches {}. Opening Review Desk inbox.",
+                root.display(),
+                short(&resolved_base)
+            );
+        }
+    } else if let Ok(cwd) = env::current_dir()
+        && let Ok(root) = snapshot::repository_root(&cwd)
+    {
+        default_repo = Some(root);
+    }
+
+    let server = web_server::RunningServer::start(web_server::Config {
+        db,
+        port,
+        default_repo,
+        default_base: base,
+        initial_review_id,
+    })?;
+    let url = server.auth_url();
+    println!("Review Desk UI listening on {}", server.base_url());
+    println!("Open: {url}");
+    println!("Press Ctrl-C to stop.");
+    let _ = std::io::stdout().flush();
+    if !args.has("--no-open") {
+        web_server::open_browser(&url);
+    }
+    server.wait();
+    Ok(())
 }
 
 fn list(args: &Args) -> Result<()> {

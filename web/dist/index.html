@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,25 +7,76 @@
     <link rel="stylesheet" href="style.css">
   </head>
   <body>
-    <header class="topbar">
-      <div>
-        <strong>Review Desk</strong>
-        <span id="subtitle">Loading reviews…</span>
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <button id="toggle-rail" class="icon-button" type="button" title="Toggle sidebar ([)" aria-label="Toggle sidebar">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.3"/>
+            <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
+          </svg>
+        </button>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+              <rect x="2" y="2" width="16" height="16" rx="4.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M6.2 7.2H13.8M6.2 10.2H10.5M6.2 13.2H9.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              <path d="M11.6 12.2L13.1 13.7L15.6 10.6" stroke="#34d399" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <strong class="brand-name">Review Desk</strong>
+        </div>
+        <span class="topbar-sep" aria-hidden="true">/</span>
+        <div id="topbar-review" class="topbar-review">
+          <span id="subtitle" class="subtitle">Loading reviews…</span>
+        </div>
       </div>
-      <div id="desk-actions"><button id="refresh" type="button">Refresh</button></div>
+      <div id="desk-actions" class="topbar-right">
+        <button id="copy-feedback" class="ghost-button" type="button" title="Copy structured feedback prompt for any coding agent (c)" hidden>Copy feedback</button>
+        <div id="topbar-verdict" class="verdict-cluster"></div>
+        <button id="refresh" class="icon-button" type="button" title="Refresh (r)" aria-label="Refresh">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.68" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            <path d="M13.5 2.75v2.75h-2.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button id="theme-toggle" class="icon-button" type="button" title="Toggle Midnight / Studio Light theme" aria-label="Toggle theme"></button>
+        <button id="cmd-palette-btn" class="kbd-button" type="button" title="Command palette (⌘K / Ctrl+K)" aria-label="Command palette">
+          <span>Command</span>
+          <kbd>⌘K</kbd>
+        </button>
+        <button id="shortcuts-btn" class="icon-button" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+      </div>
     </header>
-    <main class="layout">
-      <aside class="sidebar" aria-label="Reviews">
-        <div id="review-list" class="review-list"></div>
+
+    <main id="app-layout" class="layout">
+      <aside id="left-rail" class="left-rail" aria-label="Navigation">
+        <div class="rail-tabs" role="tablist" aria-label="Sidebar views">
+          <button id="tab-files" class="rail-tab active" type="button" role="tab" aria-selected="true">Files</button>
+          <button id="tab-inbox" class="rail-tab" type="button" role="tab" aria-selected="false">Inbox</button>
+          <button id="tab-brief" class="rail-tab" type="button" role="tab" aria-selected="false">Brief</button>
+        </div>
+        <div id="inbox-panel" class="rail-panel" hidden>
+          <div class="rail-quick-actions">
+            <button id="open-capture-btn" class="accent-button full-width" type="button">+ Review a folder</button>
+            <div class="rail-quick-row">
+              <button id="try-sample-btn" class="ghost-button" type="button">Try sample</button>
+              <button id="setup-project-btn" class="ghost-button" type="button">Set up project</button>
+            </div>
+          </div>
+          <div id="review-list" class="review-list"></div>
+        </div>
+        <section id="review-pane" class="review-pane" aria-label="Review details">
+          <div class="empty">Select a review</div>
+        </section>
       </aside>
-      <section id="review-pane" class="review-pane" aria-label="Review details">
-        <div class="empty">Select a review</div>
-      </section>
       <section id="diff-pane" class="diff-pane" aria-label="Diff">
         <div class="empty">Select a file</div>
       </section>
     </main>
-    <div id="error" class="error" hidden></div>
+
+    <div id="modal-backdrop" class="modal-backdrop" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="error" class="error" role="alert" hidden></div>
     <script type="module" src="main.js"></script>
   </body>
 </html>
