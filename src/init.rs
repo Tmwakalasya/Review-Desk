@@ -605,7 +605,7 @@ fn validate_config_file(file: &Path) -> Result<PathBuf> {
 fn validate_step_path(repo_root: &Path, path: &Path) -> Result<()> {
     let canonical_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     if path.starts_with(repo_root) || path.starts_with(&canonical_root) {
-        validate_repo_file(&canonical_root, path)?;
+        validate_repo_file(repo_root, path)?;
     } else {
         validate_config_file(path)?;
     }
@@ -661,12 +661,13 @@ pub fn preview_with_hooks(
         let outcome = claude_settings_update(&settings, allow_claude, hooks.as_ref())?;
         files.push((settings, outcome));
     }
+    let canonical_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let mut steps = Vec::new();
     for (file, outcome) in files {
         if outcome.action == Action::Skipped {
             return Err(format!("{}: {}", file.display(), outcome.detail).into());
         }
-        let target = if file.starts_with(&root) {
+        let target = if file.starts_with(&root) || file.starts_with(&canonical_root) {
             validate_repo_file(&root, &file)?
         } else {
             validate_config_file(&file)?
@@ -2443,5 +2444,41 @@ mod tests {
         let outcome = codex_mcp_update(&config, &dir, "review-desk", None, false).unwrap();
         assert_eq!(outcome.action, Action::Skipped);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_step_path_accepts_both_raw_and_canonical_repo_paths() {
+        let base = std::env::temp_dir().join(format!(
+            "review-desk-validate-step-path-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let real_repo = base.join("real-repo");
+        fs::create_dir_all(real_repo.join(".cursor/rules")).unwrap();
+        fs::write(real_repo.join("AGENTS.md"), "# agents\n").unwrap();
+
+        #[cfg(unix)]
+        let repo_root = {
+            let link_repo = base.join("link-repo");
+            std::os::unix::fs::symlink(&real_repo, &link_repo).unwrap();
+            link_repo
+        };
+        #[cfg(not(unix))]
+        let repo_root = real_repo.clone();
+
+        let canonical_root = fs::canonicalize(&repo_root).unwrap();
+
+        // Both non-canonical (e.g. symlinked Unix root or non-verbatim Windows drive path)
+        // and canonicalized paths must pass validation for existing and new nested files.
+        validate_step_path(&repo_root, &repo_root.join("AGENTS.md")).unwrap();
+        validate_step_path(&repo_root, &repo_root.join(".cursor/rules/review-desk.mdc")).unwrap();
+        validate_step_path(&repo_root, &canonical_root.join("AGENTS.md")).unwrap();
+        validate_step_path(
+            &repo_root,
+            &canonical_root.join(".cursor/rules/review-desk.mdc"),
+        )
+        .unwrap();
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
