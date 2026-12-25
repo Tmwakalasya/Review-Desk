@@ -53,12 +53,13 @@ Data lifecycle (reviewer-only)
                                (exit 0 approved, 2 mismatch/stale/CI, 3 unapproved/closed)
 
 Other
-  init [--repo PATH] [--agent claude|codex|both] [--preview] [--json]
-       [--command PATH] [--allow-claude] [--require-approval] [--mcp]
-       [--remove-mcp]
-                               Set up agent instructions (permissions are opt-in).
-                               --require-approval adds Claude Code hooks that keep
-                               a session from finishing until its review is approved
+  init [--repo PATH] [--agent auto|claude|codex|cursor|opencode|gemini|both|all]
+       [--preview] [--json] [--command PATH] [--allow-claude]
+       [--require-approval] [--mcp] [--remove-mcp]
+                               Set up agent instructions (default: --agent auto;
+                               permissions are opt-in). --require-approval adds
+                               Claude Code hooks that keep a session from
+                               finishing until its review is approved
   hook session-start | hook stop [--db PATH]
                                Run by those Claude Code hooks (reads stdin)
   mcp --repo-root PATH [--repo-root PATH] [--db PATH] [--timeout-ms N]
@@ -1092,12 +1093,12 @@ fn write_report(args: &Args) -> Result<()> {
 
 fn setup(args: &Args) -> Result<()> {
     if !args.positional.is_empty() {
-        return Err("Usage: review-desk init [--repo PATH] [--agent claude|codex|both] [--preview] [--json] [--allow-claude] [--require-approval] [--mcp] [--remove-mcp]".into());
+        return Err("Usage: review-desk init [--repo PATH] [--agent auto|claude|codex|cursor|opencode|gemini|both|all] [--preview] [--json] [--allow-claude] [--require-approval] [--mcp] [--remove-mcp]".into());
     }
     let mcp = args.has("--mcp") || args.has("--remove-mcp");
     let plan = review_desk::init::preview_with_mcp(
         Path::new(args.one("--repo")?.unwrap_or(".")),
-        review_desk::init::Agent::parse(args.one("--agent")?.unwrap_or("both"))?,
+        review_desk::init::Agent::parse(args.one("--agent")?.unwrap_or("auto"))?,
         args.one("--command")?.unwrap_or("review-desk"),
         args.has("--allow-claude"),
         args.has("--require-approval"),
@@ -1120,6 +1121,19 @@ fn setup(args: &Args) -> Result<()> {
             },
             plan.repo_root
         );
+        if plan.agent == review_desk::init::Agent::Auto {
+            if plan.detected_agents.is_empty() {
+                println!("  detected: none (defaulting to portable AGENTS.md + CLAUDE.md)");
+            } else {
+                let names = plan
+                    .detected_agents
+                    .iter()
+                    .map(|agent| agent.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("  detected: {names}");
+            }
+        }
         for step in &plan.steps {
             println!("  {}: {} · {}", step.action.label(), step.path, step.detail);
         }

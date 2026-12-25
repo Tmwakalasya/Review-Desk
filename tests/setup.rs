@@ -9,7 +9,7 @@ fn cli_preview_writes_nothing_and_apply_is_repeatable() {
     repo.write("AGENTS.md", "# My rules\nKeep this.\n");
     let run = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_review-desk"))
-            .args(["init", "--json"])
+            .args(["init", "--agent", "both", "--json"])
             .args(extra)
             .current_dir(&repo.0)
             .env("CLAUDE_CONFIG_DIR", repo.0.join("private-settings"))
@@ -953,4 +953,872 @@ fn codex_config_rejects_broken_symlink_and_non_regular_file() {
         String::from_utf8_lossy(&fallback.stderr)
     );
     assert!(fake_home.0.join(".codex/config.toml").is_file());
+}
+
+fn isolated_cli(repo: &Repository, home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_review-desk"))
+        .args(args)
+        .current_dir(&repo.0)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn auto_detection_defaults_to_portable_agents_and_claude_when_no_markers_exist() {
+    let repo = Repository::new();
+    let empty_home = Repository::new_named("empty-home");
+
+    // Default init omits --agent (uses auto); --preview writes nothing and prints fallback notice.
+    let preview_text = isolated_cli(&repo, &empty_home.0, &["init", "--preview"]);
+    assert!(
+        preview_text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview_text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&preview_text.stdout);
+    assert!(
+        stdout.contains("detected: none (defaulting to portable AGENTS.md + CLAUDE.md)"),
+        "stdout:\n{stdout}"
+    );
+    assert!(!repo.0.join("AGENTS.md").exists());
+    assert!(!repo.0.join("CLAUDE.md").exists());
+    assert!(!repo.0.join(".cursor").exists());
+    assert!(!repo.0.join("GEMINI.md").exists());
+
+    // Applying default init creates AGENTS.md + CLAUDE.md (@AGENTS.md) and is idempotent.
+    let applied = isolated_cli(&repo, &empty_home.0, &["init", "--json"]);
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let plan: init::Setup = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(plan.agent, Agent::Auto);
+    assert!(plan.detected_agents.is_empty());
+    assert!(
+        fs::read_to_string(repo.0.join("AGENTS.md"))
+            .unwrap()
+            .contains("review-desk submit")
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+
+    let repeat = isolated_cli(&repo, &empty_home.0, &["init", "--json"]);
+    assert!(repeat.status.success());
+    let repeat_plan: init::Setup = serde_json::from_slice(&repeat.stdout).unwrap();
+    assert_eq!(
+        repeat_plan.detected_agents,
+        vec![Agent::Claude, Agent::Codex]
+    );
+    assert!(
+        repeat_plan
+            .steps
+            .iter()
+            .all(|step| step.action == Action::Unchanged && step.after.is_none()),
+        "steps: {:?}",
+        repeat_plan.steps
+    );
+}
+
+#[test]
+fn auto_detection_selects_detected_repo_and_home_agents() {
+    let repo = Repository::new();
+    let home = Repository::new_named("detected-home");
+    fs::create_dir(repo.0.join(".cursor")).unwrap();
+    fs::create_dir(home.0.join(".gemini")).unwrap();
+
+    // Text preview clearly prints detected agents and writes nothing.
+    let preview = isolated_cli(&repo, &home.0, &["init", "--preview"]);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        stdout.contains("detected: cursor, gemini"),
+        "stdout:\n{stdout}"
+    );
+    assert!(!repo.0.join(".cursor/rules/review-desk.mdc").exists());
+    assert!(!repo.0.join("GEMINI.md").exists());
+
+    // Apply default init with --mcp: only Cursor and Gemini are configured.
+    let applied = isolated_cli(&repo, &home.0, &["init", "--mcp", "--json"]);
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let plan: init::Setup = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(plan.agent, Agent::Auto);
+    assert_eq!(plan.detected_agents, vec![Agent::Cursor, Agent::Gemini]);
+    assert!(repo.0.join(".cursor/rules/review-desk.mdc").is_file());
+    assert!(repo.0.join(".cursor/mcp.json").is_file());
+    assert!(repo.0.join("GEMINI.md").is_file());
+    assert!(repo.0.join(".gemini/settings.json").is_file());
+    assert!(!repo.0.join("CLAUDE.md").exists());
+    assert!(!repo.0.join("AGENTS.md").exists());
+    assert!(!repo.0.join(".mcp.json").exists());
+    assert!(!repo.0.join("opencode.json").exists());
+    assert!(!home.0.join(".codex/config.toml").exists());
+
+    // --remove-mcp with auto removes Cursor and Gemini MCP files cleanly.
+    let removed = isolated_cli(&repo, &home.0, &["init", "--remove-mcp", "--json"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!repo.0.join(".cursor/mcp.json").exists());
+    assert!(!repo.0.join(".gemini/settings.json").exists());
+    assert!(repo.0.join(".cursor/rules/review-desk.mdc").is_file());
+    assert!(repo.0.join("GEMINI.md").is_file());
+
+    // Home marker detection for OpenCode via ~/.config/opencode.
+    let opencode_repo = Repository::new_named("opencode-auto");
+    let opencode_home = Repository::new_named("opencode-home");
+    fs::create_dir_all(opencode_home.0.join(".config/opencode")).unwrap();
+    let opencode_out = isolated_cli(
+        &opencode_repo,
+        &opencode_home.0,
+        &["init", "--mcp", "--json"],
+    );
+    assert!(
+        opencode_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opencode_out.stderr)
+    );
+    let opencode_plan: init::Setup = serde_json::from_slice(&opencode_out.stdout).unwrap();
+    assert_eq!(opencode_plan.detected_agents, vec![Agent::Opencode]);
+    assert!(opencode_repo.0.join("AGENTS.md").is_file());
+    assert!(opencode_repo.0.join("opencode.json").is_file());
+    assert!(!opencode_repo.0.join("CLAUDE.md").exists());
+}
+
+#[test]
+fn cursor_setup_rules_mcp_idempotency_foreign_preservation_and_removal() {
+    let repo = Repository::new();
+    let command = env!("CARGO_BIN_EXE_review-desk");
+
+    // Preview writes nothing (does not even create .cursor directory).
+    let preview = init::preview_with_mcp(
+        &repo.0,
+        Agent::Cursor,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(!repo.0.join(".cursor").exists());
+    assert_eq!(preview.steps.len(), 2);
+
+    // Pre-populate .cursor/mcp.json with a sibling server and foreign top-level key.
+    fs::create_dir_all(repo.0.join(".cursor")).unwrap();
+    fs::write(
+        repo.0.join(".cursor/mcp.json"),
+        "{\"mcpServers\":{\"other\":{\"command\":\"other-mcp\",\"args\":[]}},\"custom\":true}\n",
+    )
+    .unwrap();
+
+    let plan = init::preview_with_mcp(
+        &repo.0,
+        Agent::Cursor,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    init::apply(&plan).unwrap();
+
+    let rule = fs::read_to_string(repo.0.join(".cursor/rules/review-desk.mdc")).unwrap();
+    assert!(rule.starts_with("---\n"));
+    assert!(rule.contains("alwaysApply: true"));
+    assert!(rule.contains("submit --title"));
+    assert!(!repo.0.join("AGENTS.md").exists());
+    assert!(!repo.0.join("CLAUDE.md").exists());
+
+    let mcp_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(mcp_json["custom"], true);
+    assert_eq!(mcp_json["mcpServers"]["other"]["command"], "other-mcp");
+    assert_eq!(mcp_json["mcpServers"]["review-desk"]["command"], command);
+
+    // Repeating is strictly idempotent.
+    let again = init::preview_with_mcp(
+        &repo.0,
+        Agent::Cursor,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        again
+            .steps
+            .iter()
+            .all(|step| step.action == Action::Unchanged && step.after.is_none()),
+        "steps: {:?}",
+        again.steps
+    );
+
+    // User notes added outside markers in review-desk.mdc are preserved on update.
+    let with_note = format!("{rule}\nTeam note: keep this line.\n");
+    fs::write(repo.0.join(".cursor/rules/review-desk.mdc"), &with_note).unwrap();
+    let updated = init::preview_with_mcp(
+        &repo.0,
+        Agent::Cursor,
+        "review-desk",
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    init::apply(&updated).unwrap();
+    let rule_after = fs::read_to_string(repo.0.join(".cursor/rules/review-desk.mdc")).unwrap();
+    assert!(rule_after.contains("Team note: keep this line."));
+    assert!(rule_after.contains("review-desk submit"));
+
+    // --remove-mcp removes only review-desk, keeps foreign keys, and leaves rule untouched.
+    let remove = init::preview_with_mcp(
+        &repo.0,
+        Agent::Cursor,
+        "review-desk",
+        false,
+        false,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(remove.steps.len(), 1);
+    assert_eq!(remove.steps[0].action, Action::Updated);
+    init::apply(&remove).unwrap();
+    let remaining: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert!(remaining["mcpServers"].get("review-desk").is_none());
+    assert_eq!(remaining["mcpServers"]["other"]["command"], "other-mcp");
+    assert_eq!(remaining["custom"], true);
+    assert_eq!(
+        fs::read_to_string(repo.0.join(".cursor/rules/review-desk.mdc")).unwrap(),
+        rule_after
+    );
+
+    // Foreign review-desk entry in .cursor/mcp.json fails closed on both install and remove.
+    fs::write(
+        repo.0.join(".cursor/mcp.json"),
+        "{\"mcpServers\":{\"review-desk\":{\"command\":\"user-owned\",\"args\":[]}}}\n",
+    )
+    .unwrap();
+    assert!(
+        init::preview_with_mcp(
+            &repo.0,
+            Agent::Cursor,
+            "review-desk",
+            false,
+            false,
+            None,
+            true,
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        init::preview_with_mcp(
+            &repo.0,
+            Agent::Cursor,
+            "review-desk",
+            false,
+            false,
+            None,
+            true,
+            true,
+        )
+        .is_err()
+    );
+    assert!(
+        fs::read_to_string(repo.0.join(".cursor/mcp.json"))
+            .unwrap()
+            .contains("user-owned")
+    );
+}
+
+#[test]
+fn opencode_setup_instructions_mcp_idempotency_foreign_preservation_and_removal() {
+    let repo = Repository::new();
+    let command = env!("CARGO_BIN_EXE_review-desk");
+    repo.write(
+        "opencode.json",
+        "{\"$schema\":\"https://opencode.ai/config.json\",\"model\":\"anthropic/claude-sonnet-4-5\",\"mcp\":{\"other\":{\"type\":\"remote\",\"url\":\"https://example.com\"}}}\n",
+    );
+
+    // Preview writes nothing.
+    let preview = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(!repo.0.join("AGENTS.md").exists());
+    assert!(
+        !fs::read_to_string(repo.0.join("opencode.json"))
+            .unwrap()
+            .contains("review-desk")
+    );
+
+    init::apply(&preview).unwrap();
+    assert!(
+        fs::read_to_string(repo.0.join("AGENTS.md"))
+            .unwrap()
+            .contains("submit --title")
+    );
+    let installed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join("opencode.json")).unwrap()).unwrap();
+    assert_eq!(installed["$schema"], "https://opencode.ai/config.json");
+    assert_eq!(installed["model"], "anthropic/claude-sonnet-4-5");
+    assert_eq!(installed["mcp"]["other"]["url"], "https://example.com");
+    assert_eq!(installed["mcp"]["review-desk"]["type"], "local");
+    let cmd = installed["mcp"]["review-desk"]["command"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cmd[0], command);
+    assert_eq!(cmd[1], "mcp");
+    assert_eq!(cmd[2], "--repo-root");
+
+    // Repeating is strictly idempotent.
+    let again = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        again
+            .steps
+            .iter()
+            .all(|step| step.action == Action::Unchanged && step.after.is_none()),
+        "steps: {:?}",
+        again.steps
+    );
+
+    // --remove-mcp removes only review-desk and preserves all foreign keys.
+    let agents_before = fs::read_to_string(repo.0.join("AGENTS.md")).unwrap();
+    let remove = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(remove.steps.len(), 1);
+    assert_eq!(remove.steps[0].action, Action::Updated);
+    init::apply(&remove).unwrap();
+    let after_remove: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join("opencode.json")).unwrap()).unwrap();
+    assert!(after_remove["mcp"].get("review-desk").is_none());
+    assert_eq!(after_remove["mcp"]["other"]["url"], "https://example.com");
+    assert_eq!(after_remove["model"], "anthropic/claude-sonnet-4-5");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("AGENTS.md")).unwrap(),
+        agents_before
+    );
+
+    // When opencode.json contains only Review Desk's entry, --remove-mcp removes the file.
+    fs::remove_file(repo.0.join("opencode.json")).unwrap();
+    let fresh = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    init::apply(&fresh).unwrap();
+    assert!(repo.0.join("opencode.json").is_file());
+    let remove_empty = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(remove_empty.steps[0].action, Action::Removed);
+    init::apply(&remove_empty).unwrap();
+    assert!(!repo.0.join("opencode.json").exists());
+
+    // Existing mcp.servers layout is also supported cleanly.
+    repo.write(
+        "opencode.json",
+        "{\"mcp\":{\"servers\":{\"other\":{\"type\":\"local\",\"command\":[\"other\"]}}}}\n",
+    );
+    let nested = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    init::apply(&nested).unwrap();
+    let nested_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join("opencode.json")).unwrap()).unwrap();
+    assert_eq!(nested_val["mcp"]["servers"]["review-desk"]["type"], "local");
+    assert_eq!(nested_val["mcp"]["servers"]["other"]["command"][0], "other");
+    let nested_rm = init::preview_with_mcp(
+        &repo.0,
+        Agent::Opencode,
+        command,
+        false,
+        false,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    init::apply(&nested_rm).unwrap();
+    let nested_after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join("opencode.json")).unwrap()).unwrap();
+    assert!(nested_after["mcp"]["servers"].get("review-desk").is_none());
+    assert_eq!(
+        nested_after["mcp"]["servers"]["other"]["command"][0],
+        "other"
+    );
+
+    // Foreign review-desk entry in opencode.json fails closed.
+    repo.write(
+        "opencode.json",
+        "{\"mcp\":{\"review-desk\":{\"type\":\"local\",\"command\":[\"custom-tool\"]}}}\n",
+    );
+    assert!(
+        init::preview_with_mcp(
+            &repo.0,
+            Agent::Opencode,
+            command,
+            false,
+            false,
+            None,
+            true,
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        init::preview_with_mcp(
+            &repo.0,
+            Agent::Opencode,
+            command,
+            false,
+            false,
+            None,
+            true,
+            true,
+        )
+        .is_err()
+    );
+    assert!(
+        fs::read_to_string(repo.0.join("opencode.json"))
+            .unwrap()
+            .contains("custom-tool")
+    );
+}
+
+#[test]
+fn gemini_setup_instructions_mcp_idempotency_foreign_preservation_and_removal() {
+    let repo = Repository::new();
+    let command = env!("CARGO_BIN_EXE_review-desk");
+    repo.write("GEMINI.md", "# Project Gemini rules\nKeep this.\n");
+    fs::create_dir_all(repo.0.join(".gemini")).unwrap();
+    fs::write(
+        repo.0.join(".gemini/settings.json"),
+        "{\"theme\":\"GitHub\",\"mcpServers\":{\"other\":{\"command\":\"other-gemini\",\"args\":[]}}}\n",
+    )
+    .unwrap();
+
+    // Preview writes nothing.
+    let preview = init::preview_with_mcp(
+        &repo.0,
+        Agent::Gemini,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.0.join("GEMINI.md")).unwrap(),
+        "# Project Gemini rules\nKeep this.\n"
+    );
+    assert!(
+        !fs::read_to_string(repo.0.join(".gemini/settings.json"))
+            .unwrap()
+            .contains("review-desk")
+    );
+
+    init::apply(&preview).unwrap();
+    let gemini_md = fs::read_to_string(repo.0.join("GEMINI.md")).unwrap();
+    assert!(gemini_md.starts_with("# Project Gemini rules\nKeep this.\n"));
+    assert!(gemini_md.contains("submit --title"));
+    assert!(!repo.0.join("AGENTS.md").exists());
+    assert!(!repo.0.join("CLAUDE.md").exists());
+
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join(".gemini/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings["theme"], "GitHub");
+    assert_eq!(settings["mcpServers"]["other"]["command"], "other-gemini");
+    assert_eq!(settings["mcpServers"]["review-desk"]["command"], command);
+
+    // Repeating is strictly idempotent.
+    let again = init::preview_with_mcp(
+        &repo.0,
+        Agent::Gemini,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(
+        again
+            .steps
+            .iter()
+            .all(|step| step.action == Action::Unchanged && step.after.is_none()),
+        "steps: {:?}",
+        again.steps
+    );
+
+    // --remove-mcp removes only review-desk and preserves foreign settings and GEMINI.md.
+    let remove = init::preview_with_mcp(
+        &repo.0,
+        Agent::Gemini,
+        command,
+        false,
+        false,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(remove.steps.len(), 1);
+    assert_eq!(remove.steps[0].action, Action::Updated);
+    init::apply(&remove).unwrap();
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(repo.0.join(".gemini/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(after["theme"], "GitHub");
+    assert_eq!(after["mcpServers"]["other"]["command"], "other-gemini");
+    assert!(after["mcpServers"].get("review-desk").is_none());
+    assert_eq!(
+        fs::read_to_string(repo.0.join("GEMINI.md")).unwrap(),
+        gemini_md
+    );
+
+    // Foreign review-desk entry in .gemini/settings.json fails closed.
+    fs::write(
+        repo.0.join(".gemini/settings.json"),
+        "{\"mcpServers\":{\"review-desk\":{\"command\":\"foreign-gemini\",\"args\":[]}}}\n",
+    )
+    .unwrap();
+    assert!(
+        init::preview_with_mcp(
+            &repo.0,
+            Agent::Gemini,
+            command,
+            false,
+            false,
+            None,
+            true,
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        init::preview_with_mcp(
+            &repo.0,
+            Agent::Gemini,
+            command,
+            false,
+            false,
+            None,
+            true,
+            true,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn all_agents_setup_configures_and_removes_mcp_cleanly_and_preserves_legacy_json() {
+    let repo = Repository::new();
+    let home = Repository::new_named("all-home");
+
+    // Verify legacy JSON without detected_agents field deserializes cleanly, and non-auto
+    // serialization omits detected_agents for backwards compatibility.
+    let legacy_both = init::preview(&repo.0, Agent::Both, "review-desk", false).unwrap();
+    let legacy_json = serde_json::to_value(&legacy_both).unwrap();
+    assert!(
+        legacy_json.get("detected_agents").is_none(),
+        "non-auto Setup should omit detected_agents: {legacy_json}"
+    );
+    let roundtrip: init::Setup = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(roundtrip, legacy_both);
+
+    // Claude-only flags are rejected for non-Claude explicit agents.
+    for agent in [Agent::Codex, Agent::Cursor, Agent::Opencode, Agent::Gemini] {
+        assert!(init::preview(&repo.0, agent, "review-desk", true).is_err());
+        assert!(
+            init::preview_with_hooks(&repo.0, agent, "review-desk", false, true, None).is_err()
+        );
+    }
+
+    // --agent all --mcp configures every supported agent cleanly.
+    let install = isolated_cli(
+        &repo,
+        &home.0,
+        &["init", "--agent", "all", "--mcp", "--json"],
+    );
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert!(repo.0.join("AGENTS.md").is_file());
+    assert_eq!(
+        fs::read_to_string(repo.0.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+    assert!(repo.0.join(".cursor/rules/review-desk.mdc").is_file());
+    assert!(repo.0.join("GEMINI.md").is_file());
+    assert!(repo.0.join(".mcp.json").is_file());
+    assert!(home.0.join(".codex/config.toml").is_file());
+    assert!(repo.0.join(".cursor/mcp.json").is_file());
+    assert!(repo.0.join("opencode.json").is_file());
+    assert!(repo.0.join(".gemini/settings.json").is_file());
+
+    // Repeat is strictly idempotent.
+    let repeat = isolated_cli(
+        &repo,
+        &home.0,
+        &["init", "--agent", "all", "--mcp", "--json"],
+    );
+    assert!(repeat.status.success());
+    let repeat_plan: init::Setup = serde_json::from_slice(&repeat.stdout).unwrap();
+    assert!(
+        repeat_plan
+            .steps
+            .iter()
+            .all(|step| step.action == Action::Unchanged && step.after.is_none()),
+        "steps: {:?}",
+        repeat_plan.steps
+    );
+
+    // --agent all --remove-mcp removes every managed MCP config while preserving instruction files.
+    let remove = isolated_cli(
+        &repo,
+        &home.0,
+        &["init", "--agent", "all", "--remove-mcp", "--json"],
+    );
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
+    );
+    assert!(!repo.0.join(".mcp.json").exists());
+    assert!(!repo.0.join(".cursor/mcp.json").exists());
+    assert!(!repo.0.join("opencode.json").exists());
+    assert!(!repo.0.join(".gemini/settings.json").exists());
+    assert!(
+        !fs::read_to_string(home.0.join(".codex/config.toml"))
+            .unwrap()
+            .contains("review-desk")
+    );
+    assert!(repo.0.join("AGENTS.md").is_file());
+    assert!(repo.0.join("CLAUDE.md").is_file());
+    assert!(repo.0.join(".cursor/rules/review-desk.mdc").is_file());
+    assert!(repo.0.join("GEMINI.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_agent_symlink_escapes_are_rejected_and_outside_files_stay_untouched() {
+    use std::os::unix::fs::symlink;
+    let command = env!("CARGO_BIN_EXE_review-desk");
+    let outside = Repository::new_named("outside-escape");
+    let victim_json = outside.0.join("victim.json");
+    let victim_md = outside.0.join("victim.md");
+    fs::write(&victim_json, "{\"sentinel\":\"untouched\"}\n").unwrap();
+    fs::write(&victim_md, "# Untouched\n").unwrap();
+
+    // 1. .cursor directory symlinked outside repo (blocks both rules and mcp.json).
+    let repo_cursor_dir = Repository::new_named("cursor-dir-escape");
+    symlink(&outside.0, repo_cursor_dir.0.join(".cursor")).unwrap();
+    let err = init::preview_with_mcp(
+        &repo_cursor_dir.0,
+        Agent::Cursor,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("links outside this project"),
+        "unexpected error: {err}"
+    );
+    assert!(!outside.0.join("rules").exists());
+    assert!(!outside.0.join("mcp.json").exists());
+
+    // 2. .cursor/rules symlinked outside repo.
+    let repo_rules_dir = Repository::new_named("cursor-rules-escape");
+    fs::create_dir(repo_rules_dir.0.join(".cursor")).unwrap();
+    symlink(&outside.0, repo_rules_dir.0.join(".cursor/rules")).unwrap();
+    let err = init::preview(&repo_rules_dir.0, Agent::Cursor, command, false).unwrap_err();
+    assert!(
+        err.to_string().contains("links outside this project"),
+        "unexpected error: {err}"
+    );
+    assert!(!outside.0.join("review-desk.mdc").exists());
+
+    // 3. .cursor/mcp.json swapped to outside symlink between preview and apply.
+    let repo_cursor_swap = Repository::new_named("cursor-swap");
+    let plan = init::preview_with_mcp(
+        &repo_cursor_swap.0,
+        Agent::Cursor,
+        command,
+        false,
+        false,
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    fs::create_dir_all(repo_cursor_swap.0.join(".cursor")).unwrap();
+    symlink(&victim_json, repo_cursor_swap.0.join(".cursor/mcp.json")).unwrap();
+    let swap_err = init::apply(&plan).unwrap_err();
+    assert!(
+        swap_err.to_string().contains("links outside this project"),
+        "unexpected error: {swap_err}"
+    );
+    assert_eq!(
+        fs::read_to_string(&victim_json).unwrap(),
+        "{\"sentinel\":\"untouched\"}\n"
+    );
+
+    // 4. opencode.json symlinked outside repo.
+    let repo_opencode = Repository::new_named("opencode-escape");
+    symlink(&victim_json, repo_opencode.0.join("opencode.json")).unwrap();
+    assert!(
+        init::preview_with_mcp(
+            &repo_opencode.0,
+            Agent::Opencode,
+            command,
+            false,
+            false,
+            None,
+            true,
+            false,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("links outside this project")
+    );
+    assert!(
+        init::preview_with_mcp(
+            &repo_opencode.0,
+            Agent::Opencode,
+            command,
+            false,
+            false,
+            None,
+            true,
+            true,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("links outside this project")
+    );
+    assert_eq!(
+        fs::read_to_string(&victim_json).unwrap(),
+        "{\"sentinel\":\"untouched\"}\n"
+    );
+
+    // 5. .gemini directory and GEMINI.md symlinked outside repo.
+    let repo_gemini_dir = Repository::new_named("gemini-dir-escape");
+    symlink(&outside.0, repo_gemini_dir.0.join(".gemini")).unwrap();
+    assert!(
+        init::preview_with_mcp(
+            &repo_gemini_dir.0,
+            Agent::Gemini,
+            command,
+            false,
+            false,
+            None,
+            true,
+            false,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("links outside this project")
+    );
+    assert!(!outside.0.join("settings.json").exists());
+
+    let repo_gemini_md = Repository::new_named("gemini-md-escape");
+    symlink(&victim_md, repo_gemini_md.0.join("GEMINI.md")).unwrap();
+    assert!(
+        init::preview(&repo_gemini_md.0, Agent::Gemini, command, false)
+            .unwrap_err()
+            .to_string()
+            .contains("links outside this project")
+    );
+    assert_eq!(fs::read_to_string(&victim_md).unwrap(), "# Untouched\n");
 }
