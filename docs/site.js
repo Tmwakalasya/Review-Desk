@@ -58,6 +58,56 @@
     observer.observe(sentinel);
   }
 
+  // OS-aware primary download CTAs: macOS stays on signed v0.8.0 (v0.9.0 has no Mac zip);
+  // Windows and Linux point to their v0.9.0 unsigned preview installers.
+  const PLATFORM_DOWNLOADS = {
+    macos: {
+      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip',
+      compactLabel: 'Download for Mac',
+      fullLabel: 'Download for Mac (v0.8.0)',
+      tabId: 'tab-macos',
+    },
+    windows: {
+      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_x64-setup.exe',
+      compactLabel: 'Download for Windows',
+      fullLabel: 'Download Windows preview (v0.9.0)',
+      tabId: 'tab-windows',
+    },
+    linux: {
+      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_amd64.deb',
+      compactLabel: 'Download for Linux',
+      fullLabel: 'Download Linux .deb (v0.9.0)',
+      tabId: 'tab-linux',
+    },
+  };
+
+  function detectVisitorPlatform() {
+    const raw =
+      (navigator.userAgentData && typeof navigator.userAgentData.platform === 'string'
+        ? navigator.userAgentData.platform
+        : '') ||
+      navigator.platform ||
+      navigator.userAgent ||
+      '';
+    const ua = navigator.userAgent || '';
+    if (/win/i.test(raw) || /windows/i.test(ua)) return 'windows';
+    if ((/linux/i.test(raw) || /linux/i.test(ua)) && !/android/i.test(ua)) return 'linux';
+    return 'macos';
+  }
+
+  const detectedPlatform = detectVisitorPlatform();
+  const activeDownload = PLATFORM_DOWNLOADS[detectedPlatform] || PLATFORM_DOWNLOADS.macos;
+  document.querySelectorAll('[data-os-download]').forEach((link) => {
+    link.setAttribute('href', activeDownload.href);
+    const label = link.querySelector('[data-os-label]');
+    if (label) {
+      label.textContent =
+        link.dataset.osDownload === 'compact'
+          ? activeDownload.compactLabel
+          : activeDownload.fullLabel;
+    }
+  });
+
   // Loop video pause/play control + reduced-motion respect (WCAG 2.2.2)
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   document.querySelectorAll('[data-video-toggle]').forEach((button) => {
@@ -899,7 +949,7 @@
     const copyButton = container.querySelector('[data-copy-active]');
     const statusRegion = container.parentElement?.querySelector('[data-copy-status]');
 
-    function selectTab(nextTab, { focus = false } = {}) {
+    function selectTab(nextTab, { focus = false, scroll = true } = {}) {
       const nextIndex = tabs.indexOf(nextTab);
       if (nextIndex === -1) return;
 
@@ -922,9 +972,16 @@
         nextTab.focus();
       }
       const tablist = nextTab.parentElement;
-      if (tablist && tablist.scrollWidth > tablist.clientWidth) {
+      if (scroll && tablist && tablist.scrollWidth > tablist.clientWidth) {
         nextTab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
       }
+    }
+
+    const platformTab = activeDownload.tabId
+      ? tabs.find((tab) => tab.id === activeDownload.tabId)
+      : null;
+    if (platformTab && detectedPlatform !== 'macos') {
+      selectTab(platformTab, { focus: false, scroll: false });
     }
 
     tabs.forEach((tab, index) => {

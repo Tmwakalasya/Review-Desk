@@ -258,7 +258,8 @@ dd code {
   white-space: nowrap;
 }
 
-.tab-note code {
+.tab-note code,
+.install-list code {
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -2542,14 +2543,20 @@ h3 {
 
 .setup-download {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
   margin-block-start: 16px;
   padding: 18px 20px;
   border: 1px solid var(--rule-strong);
   border-radius: 10px;
   background: var(--surface);
+}
+
+.setup-download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .setup-download strong {
@@ -2591,7 +2598,7 @@ h3 {
   display: flex;
   overflow-x: auto;
   scrollbar-width: none;
-  gap: 4px;
+  gap: 2px;
 }
 
 .tablist::-webkit-scrollbar {
@@ -2602,11 +2609,11 @@ h3 {
   position: relative;
   flex: none;
   block-size: 44px;
-  padding-inline: 12px;
+  padding-inline: 10px;
   border: 0;
   background: transparent;
   color: var(--code-dim);
-  font: 500 12.5px/1 var(--mono);
+  font: 500 12px/1 var(--mono);
   cursor: pointer;
   transition: color 0.15s ease;
 }
@@ -2660,6 +2667,18 @@ h3 {
   border-color: var(--code-border);
   background: rgba(255, 255, 255, 0.06);
   color: var(--code-ink);
+}
+
+.tab-note a {
+  color: var(--code-ink);
+  border-block-end: 1px solid rgba(255, 255, 255, 0.28);
+  padding-block-end: 1px;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.tab-note a:hover {
+  color: var(--code-cmd);
+  border-block-end-color: var(--code-cmd);
 }
 
 /* Open Source. Local by Design. */
@@ -2998,6 +3017,13 @@ h3 {
 }
 
 @media (max-width: 680px) {
+  p code,
+  li code,
+  dd code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .label-full {
     display: none;
   }
