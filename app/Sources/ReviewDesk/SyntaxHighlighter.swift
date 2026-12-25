@@ -7,13 +7,13 @@ enum SyntaxKind: String, Decodable, Sendable {
 
     var colors: (light: UInt32, dark: UInt32) {
         switch self {
-        case .plain: (0x23212B, 0xEEEAF6)
-        case .keyword: (0x6939AD, 0xC9A7FF)
-        case .string: (0x17643D, 0xA1D5AF)
-        case .number, .meta: (0x8F490A, 0xF0BF87)
-        case .type: (0x1A5F9C, 0x8CC7F0)
-        case .property: (0x0C6672, 0x7ECED4)
-        case .comment: (0x60636B, 0xAEA9B8)
+        case .plain: (0x0C0B0A, 0xF4F1EF)
+        case .keyword: (0xC44100, 0xFF8A4C)
+        case .string: (0x1A6B41, 0x8CD6A8)
+        case .number, .meta: (0x9A5208, 0xF2BE68)
+        case .type: (0x1B5E8F, 0x85C1EC)
+        case .property: (0x0E666E, 0x76CCD2)
+        case .comment: (0x80756F, 0x8F847D)
         }
     }
     var color: Color { Color(light: colors.light, dark: colors.dark) }

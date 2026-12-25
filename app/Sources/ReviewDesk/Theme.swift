@@ -21,37 +21,40 @@ extension Color {
     }
 }
 
-/// Palette from the Studio / Midnight concepts, tightened for a dense app.
+/// Factory Sessions-inspired palette: Warm Obsidian (dark), Warm Stone (light),
+/// and Surgical Signal Orange accent for focus and active status.
 enum Theme {
-    static let canvas = Color(light: 0xFFFFFF, dark: 0x18171D)
-    static let paper = Color(light: 0xFAF9F7, dark: 0x1D1C23)
-    static let raised = Color(light: 0xFFFFFF, dark: 0x24222B)
-    static let rule = Color(light: 0xE6E3DE, dark: 0x302D38)
-    static let ink = Color(light: 0x23212B, dark: 0xEEEAF6)
-    static let secondary = Color(light: 0x6A6774, dark: 0xA9A4B6)
-    static let tertiary = Color(light: 0x9B98A3, dark: 0x787385)
+    static let canvas = Color(light: 0xFDFCFB, dark: 0x0C0B0A)
+    static let paper = Color(light: 0xF4F1EF, dark: 0x121110)
+    static let raised = Color(light: 0xFFFFFF, dark: 0x1D1A18)
+    static let rule = Color(light: 0xE9E4E1, dark: 0x2E2926)
+    static let ink = Color(light: 0x0C0B0A, dark: 0xF4F1EF)
+    static let secondary = Color(light: 0x564E4A, dark: 0xB5ADA7)
+    static let tertiary = Color(light: 0x80756F, dark: 0x80756F)
 
-    static let accent = Color(light: 0x6648C2, dark: 0xBFA6FA)
-    static let accentSoft = Color(light: 0xF0EBFC, dark: 0x2D2543)
-    static let onAccent = Color(light: 0xFFFFFF, dark: 0x1C1430)
-    static let green = Color(light: 0x23784F, dark: 0x86D1AE)
-    static let greenSoft = Color(light: 0xE5F4EB, dark: 0x1D3328)
-    static let amber = Color(light: 0x9A5B06, dark: 0xF0C27A)
-    static let amberSoft = Color(light: 0xFCF1DF, dark: 0x382C19)
-    static let red = Color(light: 0xB2372D, dark: 0xF2A49C)
-    static let redSoft = Color(light: 0xFCEBE8, dark: 0x3A2225)
+    static let accent = Color(light: 0xE54F00, dark: 0xFF5A00)
+    static let accentSoft = Color(light: 0xFFF0E8, dark: 0x2A170D)
+    static let onAccent = Color(light: 0xFFFFFF, dark: 0x0C0B0A)
+    static let green = Color(light: 0x1E7B4E, dark: 0x6FD49E)
+    static let greenSoft = Color(light: 0xE7F5EE, dark: 0x162920)
+    static let amber = Color(light: 0xA66207, dark: 0xF2BE68)
+    static let amberSoft = Color(light: 0xFDF2E0, dark: 0x2D2214)
+    static let red = Color(light: 0xBD3128, dark: 0xF38B82)
+    static let redSoft = Color(light: 0xFDECEB, dark: 0x331B1A)
 
-    static let addedRow = Color(light: 0xEDF7F1, dark: 0x1B2E24)
-    static let addedGutter = Color(light: 0xD9EFE2, dark: 0x22392C)
-    static let removedRow = Color(light: 0xFDF0EE, dark: 0x332023)
-    static let removedGutter = Color(light: 0xF8DEDA, dark: 0x41282C)
-    static let hunkRow = Color(light: 0xF5F2FC, dark: 0x221E2E)
+    static let addedRow = Color(light: 0xEEF8F2, dark: 0x122219)
+    static let addedGutter = Color(light: 0xDCF0E4, dark: 0x192E22)
+    static let addedInline = Color(light: 0xBCE5CE, dark: 0x244B35)
+    static let removedRow = Color(light: 0xFDF0EE, dark: 0x281615)
+    static let removedGutter = Color(light: 0xF9DDD9, dark: 0x361D1C)
+    static let removedInline = Color(light: 0xF5BEB6, dark: 0x572624)
+    static let hunkRow = Color(light: 0xF4F1EF, dark: 0x171513)
 
     static let code = Font.system(size: 12, design: .monospaced)
     static let codeSmall = Font.system(size: 11, design: .monospaced)
 }
 
-/// Small uppercase section label.
+/// Tight monospaced uppercase section label.
 struct Eyebrow: View {
     let text: String
     var trailing: String? = nil
@@ -59,12 +62,12 @@ struct Eyebrow: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(text.uppercased())
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.7)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .tracking(0.8)
                 .foregroundStyle(Theme.tertiary)
             if let trailing {
                 Text(trailing)
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
             }
         }
@@ -105,14 +108,16 @@ struct StatusPill: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(status.strong).frame(width: 6, height: 6)
-            Text(status.label)
+            Circle().fill(status.strong).frame(width: 5.5, height: 5.5)
+            Text(status.label.uppercased())
+                .tracking(0.4)
         }
-        .font(.system(size: 11, weight: .medium))
+        .font(.system(size: 10, weight: .semibold, design: .monospaced))
         .foregroundStyle(status.strong)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(Capsule().fill(status.soft))
+        .background(RoundedRectangle(cornerRadius: 4).fill(status.soft))
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(status.strong.opacity(0.22), lineWidth: 1))
     }
 }
 
@@ -156,6 +161,7 @@ struct ChangeBadge: View {
             .foregroundStyle(change.colors.0)
             .frame(width: 17, height: 17)
             .background(RoundedRectangle(cornerRadius: 4).fill(change.colors.1))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(change.colors.0.opacity(0.2), lineWidth: 0.75))
             .help(change.label)
     }
 }
@@ -207,18 +213,18 @@ struct DeskButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 12.5, weight: kind == .primary ? .semibold : .medium))
+                .font(.system(size: 12, weight: kind == .primary ? .semibold : .medium))
                 .foregroundStyle(foreground)
-                .padding(.horizontal, kind == .quiet ? 8 : 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, kind == .quiet ? 8 : 11)
+                .padding(.vertical, 5.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: 5)
                         .fill(background)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(kind == .secondary ? Theme.rule : .clear)))
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(kind == .secondary ? Theme.rule : .clear, lineWidth: 1)))
                 .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
-                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 5))
         }
 
         private var foreground: Color {

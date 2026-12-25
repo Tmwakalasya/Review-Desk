@@ -285,7 +285,12 @@ final class AppModel {
         guard let id = selectedReviewID, let number = selectedRound else { return }
         let freshRound: Round = try call(["op": "round", "id": id, "number": number])
         let freshInterdiff: Interdiff? = number > 1 ? try call(["op": "interdiff", "id": id, "number": number]) : nil
-        let freshEarlierRound: Round? = number > 1 ? try call(["op": "round", "id": id, "number": number - 1]) : nil
+        let freshEarlierRound: Round?
+        if let earlierNumber = freshInterdiff?.earlier {
+            freshEarlierRound = try call(["op": "round", "id": id, "number": earlierNumber])
+        } else {
+            freshEarlierRound = nil
+        }
         // Publish together only after every read succeeds.
         round = freshRound; interdiff = freshInterdiff; earlierRound = freshEarlierRound
         earlierComments = freshEarlierRound?.comments ?? []
@@ -422,6 +427,41 @@ final class AppModel {
         let candidate = min(max(currentEnd + delta, start), maxLine)
         current.endLine = candidate > start ? candidate : nil
         draft = current
+    }
+
+    func insertSuggestionTemplate() {
+        guard var current = draft, let path = current.path, let start = current.line else { return }
+        let side = current.side ?? .new
+        let file = round?.files.first(where: { $0.path == path })
+        let sourceText = side == .old ? file?.before : file?.after
+        let original = CommentMarkdown.extractOriginalLines(
+            text: sourceText,
+            line: start,
+            endLine: current.endLine
+        )
+        current.text = CommentMarkdown.appendSuggestionTemplate(
+            to: current.text,
+            originalLines: original
+        )
+        draft = current
+    }
+
+    var formattedFeedbackMarkdown: String? {
+        guard let review, let round, !round.comments.isEmpty else { return nil }
+        return FeedbackFormatter.markdown(review: review, round: round)
+    }
+
+    @discardableResult
+    func copyFeedback() -> Bool {
+        guard let markdown = formattedFeedbackMarkdown, let count = round?.comments.count else {
+            show("Add a comment before copying feedback.")
+            return false
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown, forType: .string)
+        let noun = count == 1 ? "comment" : "comments"
+        show("Copied \(count) \(noun) as Markdown.")
+        return true
     }
 
     private static func lineCount(of text: String) -> Int64 {

@@ -1,8 +1,97 @@
 //! Compare two rounds of one review: what the agent changed since you last looked.
 use crate::snapshot::Change;
-use crate::store::{Round, RoundFile};
+use crate::store::{Round, RoundFile, RoundInfo};
 use serde::Serialize;
 use similar::TextDiff;
+
+/// Why a particular earlier round was chosen as the interdiff baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaselineReason {
+    /// The most recent earlier round that received a reviewer verdict.
+    LastReviewed,
+    /// Fallback when no earlier round has a recorded verdict.
+    PreviousRound,
+    /// Explicitly chosen by the caller.
+    Explicit,
+}
+
+/// Resolved baseline selection for comparing against a target round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Baseline {
+    pub round: i64,
+    pub reason: BaselineReason,
+    /// True when one or more intermediate unreviewed rounds sit between `round` and the target.
+    pub cumulative: bool,
+    /// Number of intermediate rounds spanned by this comparison.
+    pub skipped_rounds: i64,
+}
+
+/// Complete comparison of a target round against its resolved baseline.
+#[derive(Debug, Clone, Serialize)]
+pub struct Comparison {
+    pub earlier: i64,
+    pub later: i64,
+    pub baseline_reason: BaselineReason,
+    pub cumulative: bool,
+    pub skipped_rounds: i64,
+    pub base_moved: bool,
+    pub files: Vec<FileInterdiff>,
+}
+
+/// The most recent round strictly before `before_round` that received a reviewer verdict.
+pub fn latest_reviewed_round(rounds: &[RoundInfo], before_round: i64) -> Option<i64> {
+    rounds
+        .iter()
+        .filter(|round| round.number < before_round && round.verdict.is_some())
+        .map(|round| round.number)
+        .max()
+}
+
+/// Choose the default comparison baseline for `target_round`:
+/// the last reviewed/decided round before `target_round` when one exists
+/// (producing a cumulative interdiff across intermediate unreviewed rounds),
+/// otherwise the immediately preceding round.
+pub fn default_baseline(rounds: &[RoundInfo], target_round: i64) -> Option<Baseline> {
+    if target_round <= 1 {
+        return None;
+    }
+    if let Some(reviewed) = latest_reviewed_round(rounds, target_round) {
+        let skipped_rounds = (target_round - reviewed - 1).max(0);
+        return Some(Baseline {
+            round: reviewed,
+            reason: BaselineReason::LastReviewed,
+            cumulative: skipped_rounds > 0,
+            skipped_rounds,
+        });
+    }
+    let previous = rounds
+        .iter()
+        .filter(|round| round.number < target_round)
+        .map(|round| round.number)
+        .max()?;
+    let skipped_rounds = (target_round - previous - 1).max(0);
+    Some(Baseline {
+        round: previous,
+        reason: BaselineReason::PreviousRound,
+        cumulative: skipped_rounds > 0,
+        skipped_rounds,
+    })
+}
+
+/// Build a full interdiff comparison with baseline metadata.
+pub fn compare(earlier: &Round, later: &Round, reason: BaselineReason) -> Comparison {
+    let skipped_rounds = (later.info.number - earlier.info.number - 1).max(0);
+    Comparison {
+        earlier: earlier.info.number,
+        later: later.info.number,
+        baseline_reason: reason,
+        cumulative: skipped_rounds > 0,
+        skipped_rounds,
+        base_moved: earlier.info.base != later.info.base,
+        files: between(earlier, later),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

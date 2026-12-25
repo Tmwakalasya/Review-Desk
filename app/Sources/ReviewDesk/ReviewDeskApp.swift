@@ -260,6 +260,9 @@ struct ReviewCommands: Commands {
             Button("Comment on File") { model.startComment(path: model.selectedFile) }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(!model.canComment || model.selectedFile == nil)
+            Button("Copy Feedback") { model.copyFeedback() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(model.formattedFeedbackMarkdown == nil)
             Divider()
             Button("Request Changes") { model.decide(.changesRequested) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])

@@ -124,6 +124,12 @@ struct RoundFile: Codable, Hashable, Identifiable {
     var viewed: Bool
 
     var id: String { path }
+
+    /// True when the diff could not be rendered as text because one or both
+    /// required sides were omitted (oversized > 512 KiB, binary, symlink, submodule, etc.).
+    var isDiffOmitted: Bool {
+        patch == nil && ((change != .added && before == nil) || (change != .deleted && after == nil))
+    }
 }
 
 struct Comment: Codable, Hashable, Identifiable {
@@ -166,6 +172,10 @@ struct Round: Codable, Hashable {
     let evidence: [Evidence]
     let currentSnapshotDigest: String?
     let attention: [AttentionSignal]
+
+    var omittedFiles: [RoundFile] {
+        files.filter(\.isDiffOmitted)
+    }
 }
 
 enum AttentionLevel: String, CaseIterable, Codable, Hashable {
@@ -211,12 +221,61 @@ struct InterdiffFile: Codable, Hashable, Identifiable {
     let backToBase: Bool
 
     var id: String { path }
+
+    /// True when the diff could not be rendered as text because one or both
+    /// required sides were omitted (oversized > 512 KiB, binary, symlink, submodule, etc.).
+    var isDiffOmitted: Bool {
+        patch == nil && ((change != .added && before == nil) || (change != .deleted && after == nil))
+    }
+}
+
+enum InterdiffBaselineReason: String, Codable, Hashable {
+    case lastReviewed = "last_reviewed"
+    case previousRound = "previous_round"
+    case explicit
 }
 
 struct Interdiff: Codable, Hashable {
     let earlier: Int64
+    let later: Int64?
+    let baselineReason: InterdiffBaselineReason
+    let cumulative: Bool
+    let skippedRounds: Int64
     let baseMoved: Bool
     let files: [InterdiffFile]
+
+    init(
+        earlier: Int64,
+        later: Int64? = nil,
+        baselineReason: InterdiffBaselineReason = .previousRound,
+        cumulative: Bool = false,
+        skippedRounds: Int64 = 0,
+        baseMoved: Bool,
+        files: [InterdiffFile]
+    ) {
+        self.earlier = earlier
+        self.later = later
+        self.baselineReason = baselineReason
+        self.cumulative = cumulative
+        self.skippedRounds = skippedRounds
+        self.baseMoved = baseMoved
+        self.files = files
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        earlier = try container.decode(Int64.self, forKey: .earlier)
+        later = try container.decodeIfPresent(Int64.self, forKey: .later)
+        baselineReason = try container.decodeIfPresent(InterdiffBaselineReason.self, forKey: .baselineReason) ?? .previousRound
+        cumulative = try container.decodeIfPresent(Bool.self, forKey: .cumulative) ?? false
+        skippedRounds = try container.decodeIfPresent(Int64.self, forKey: .skippedRounds) ?? 0
+        baseMoved = try container.decode(Bool.self, forKey: .baseMoved)
+        files = try container.decode([InterdiffFile].self, forKey: .files)
+    }
+
+    var shortBaselineLabel: String {
+        baselineReason == .lastReviewed ? "round \(earlier) (last reviewed)" : "round \(earlier)"
+    }
 }
 
 struct StoreRevision: Decodable { let revision: String }
