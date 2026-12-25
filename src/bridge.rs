@@ -99,6 +99,18 @@ enum Request {
     DeleteReview {
         id: i64,
     },
+    ExportReview {
+        id: i64,
+    },
+    CaptureFolder {
+        path: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        review_id: Option<i64>,
+    },
     Guide,
     DbPath,
 }
@@ -246,6 +258,73 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             json!({})
         }
         Request::DeleteReview { id } => serde_json::to_value(store.delete_review(id)?)?,
+        Request::ExportReview { id } => serde_json::to_value(store.export_review(id)?)?,
+        Request::CaptureFolder {
+            path,
+            base,
+            title,
+            review_id,
+        } => {
+            let root = crate::snapshot::repository_root(Path::new(&path))?;
+            if let Some(id) = review_id {
+                let review = store.review(id)?;
+                let resolved_base = match base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(rev) => crate::snapshot::resolve_base(&root, Some(rev))?,
+                    None => review.latest()?.base.clone(),
+                };
+                let captured = crate::snapshot::capture(&root, &resolved_base)?;
+                if captured.files.is_empty() {
+                    let short = resolved_base.get(..7).unwrap_or(&resolved_base);
+                    return Err(format!(
+                        "Nothing to review: the working tree matches {short}. Pass a base commit or branch if changes are committed."
+                    )
+                    .into());
+                }
+                let round = store.add_round(
+                    id,
+                    Some("Captured updated working tree snapshot."),
+                    None,
+                    &captured,
+                )?;
+                json!({ "id": id, "round": round, "files": captured.files.len() })
+            } else {
+                let base_arg = base.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let resolved_base = crate::snapshot::resolve_base(&root, base_arg)?;
+                let captured = crate::snapshot::capture(&root, &resolved_base)?;
+                if captured.files.is_empty() {
+                    let short = resolved_base.get(..7).unwrap_or(&resolved_base);
+                    return Err(format!(
+                        "Nothing to review: the working tree matches {short}. Pass a base commit or branch (such as main) to review committed changes."
+                    )
+                    .into());
+                }
+                let repo_name = root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("repository");
+                let computed_title = title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| match &captured.branch {
+                        Some(branch) => format!("Local review · {branch}"),
+                        None => format!("Local review · {repo_name}"),
+                    });
+                let id = store.create_review(
+                    &crate::store::NewReview {
+                        title: &computed_title,
+                        request: None,
+                        look_for: &[],
+                        agent: Some("local"),
+                        summary: Some("Captured directly from the local working tree."),
+                        session: None,
+                    },
+                    &captured,
+                )?;
+                json!({ "id": id, "round": 1, "files": captured.files.len() })
+            }
+        }
         Request::Guide
         | Request::DbPath
         | Request::SetupPreview { .. }
