@@ -185,6 +185,24 @@ fn local_server_enforces_token_cookie_host_and_origin_guards() {
         assert!(resp.body.contains(needle), "{asset} missing {needle}");
     }
 
+    // 7b. Bundled offline Geist & Geist Mono WOFF2 fonts serve with font/woff2 and immutable caching.
+    for font_path in [
+        "/fonts/geist-variable.woff2",
+        "/fonts/geist-mono-variable.woff2",
+    ] {
+        let resp = send_http(port, "GET", font_path, &[("Cookie", cookie_pair)], "");
+        assert_eq!(resp.status, 200, "expected 200 for {font_path}");
+        assert_eq!(resp.header("content-type"), Some("font/woff2"));
+        assert_eq!(
+            resp.header("cache-control"),
+            Some("public, max-age=31536000, immutable")
+        );
+        assert!(
+            resp.body.starts_with("wOF2"),
+            "{font_path} should start with WOFF2 magic header"
+        );
+    }
+
     // 8. Same-origin POST with cookie succeeds.
     let ok_origin = format!("http://127.0.0.1:{port}");
     let list_resp = send_http(

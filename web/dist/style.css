@@ -1,6 +1,23 @@
 /* Review Desk — Factory Sessions Architectural Design System
  * Warm Obsidian (Dark) · Warm Stone (Light) · Signal Orange (#ff5a00)
+ * Typography: Bundled offline Geist & Geist Mono (SIL OFL-1.1)
  */
+@font-face {
+  font-family: "Geist";
+  src: url("./fonts/geist-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/geist-mono-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -148,6 +165,8 @@ body {
   background: var(--canvas);
   color: var(--ink);
   font: 13px/1.45 var(--font-ui);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -267,7 +286,7 @@ button:disabled {
   color: var(--ink-strong);
   font-size: 13px;
   font-weight: 550;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.018em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1356,6 +1375,7 @@ h1, h2, h3, p {
 /* ── Unified Diff Table ──────────────────────────────────────────── */
 .patch {
   font: 12.5px/1.64 var(--font-mono);
+  font-feature-settings: "liga" 0, "calt" 0;
   padding: 0 0 88px;
 }
 
@@ -1517,6 +1537,7 @@ h1, h2, h3, p {
 /* ── Split (Side-by-Side) Diff View ──────────────────────────────── */
 .side-by-side {
   font: 12.5px/1.64 var(--font-mono);
+  font-feature-settings: "liga" 0, "calt" 0;
   min-width: 760px;
   padding-bottom: 88px;
 }

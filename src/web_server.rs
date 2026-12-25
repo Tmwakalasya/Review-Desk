@@ -30,6 +30,8 @@ const INDEX_HTML: &str = include_str!("../web/dist/index.html");
 const STYLE_CSS: &str = include_str!("../web/dist/style.css");
 const MAIN_JS: &str = include_str!("../web/dist/main.js");
 const TRANSFORM_JS: &str = include_str!("../web/dist/transform.js");
+const GEIST_WOFF2: &[u8] = include_bytes!("../web/dist/fonts/geist-variable.woff2");
+const GEIST_MONO_WOFF2: &[u8] = include_bytes!("../web/dist/fonts/geist-mono-variable.woff2");
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -230,6 +232,7 @@ struct HttpResponse {
     status: u16,
     reason: &'static str,
     content_type: &'static str,
+    cache_control: &'static str,
     extra_headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
@@ -240,8 +243,20 @@ impl HttpResponse {
             status,
             reason,
             content_type,
+            cache_control: "no-store",
             extra_headers: Vec::new(),
             body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn font(bytes: &[u8]) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type: "font/woff2",
+            cache_control: "public, max-age=31536000, immutable",
+            extra_headers: Vec::new(),
+            body: bytes.to_vec(),
         }
     }
 
@@ -250,6 +265,7 @@ impl HttpResponse {
             status,
             reason,
             content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
             extra_headers: Vec::new(),
             body: value.to_string().into_bytes(),
         }
@@ -604,6 +620,8 @@ fn route_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             "/transform.js" => {
                 HttpResponse::text(200, "OK", "text/javascript; charset=utf-8", TRANSFORM_JS)
             }
+            "/fonts/geist-variable.woff2" => HttpResponse::font(GEIST_WOFF2),
+            "/fonts/geist-mono-variable.woff2" => HttpResponse::font(GEIST_MONO_WOFF2),
             "/favicon.ico" => HttpResponse::text(204, "No Content", "text/plain", ""),
             _ => HttpResponse::json(404, "Not Found", &json!({ "error": "Not found" })),
         };
@@ -882,15 +900,16 @@ fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> std::io::Resul
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\
-         Cache-Control: no-store\r\n\
+         Cache-Control: {}\r\n\
          Referrer-Policy: no-referrer\r\n\
          X-Content-Type-Options: nosniff\r\n\
          X-Frame-Options: DENY\r\n\
-         Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'\r\n",
+         Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'\r\n",
         resp.status,
         resp.reason,
         resp.content_type,
-        resp.body.len()
+        resp.body.len(),
+        resp.cache_control
     );
     for (k, v) in &resp.extra_headers {
         head.push_str(k);
