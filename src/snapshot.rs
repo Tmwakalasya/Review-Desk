@@ -322,6 +322,11 @@ pub fn repository_root(path: &Path) -> Result<PathBuf> {
     )?)?))
 }
 
+/// Short display form of a commit or tree object ID.
+pub fn short_rev(revision: &str) -> &str {
+    revision.get(..7).unwrap_or(revision)
+}
+
 /// Resolve `base` to a full object ID. Without one, HEAD is used; a repository
 /// with no commits yet is compared against the empty tree.
 pub fn resolve_base(root: &Path, base: Option<&str>) -> Result<String> {
@@ -337,7 +342,12 @@ pub fn resolve_base(root: &Path, base: Option<&str>) -> Result<String> {
                 &spec,
             ],
         )?
-        .ok_or_else(|| format!("Base revision {revision:?} was not found").into());
+        .ok_or_else(|| {
+            format!(
+                "Base revision {revision:?} was not found. Pass a valid commit, tag, or branch to `--base <rev>` (e.g. `--base main` or `--base HEAD~1`)."
+            )
+            .into()
+        });
     }
     match optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])? {
         Some(head) => Ok(head),
@@ -485,7 +495,7 @@ fn classify(bytes: Vec<u8>, side: &str) -> Content {
 
 fn too_large(side: &str, bytes: u64) -> Content {
     Content::Unavailable(format!(
-        "{side} version is {} KiB, over the {} KiB limit.",
+        "{side} version is {} KiB, over the {} KiB limit — diff omitted. Inspect this file directly in the repository, or narrow the comparison with `--base <rev>`.",
         bytes.div_ceil(1024),
         MAX_CONTENT / 1024
     ))
@@ -868,8 +878,9 @@ fn capture_inner(
     }
     if entries.len() > MAX_FILES {
         return Err(format!(
-            "{} changed files exceed the {MAX_FILES}-file limit. Review a smaller change.",
-            entries.len()
+            "{} changed files against base {} exceed the {MAX_FILES}-file limit. Pass `--base <rev>` (e.g. `--base HEAD~1` or `--base origin/main`) to narrow the comparison, or split into smaller reviews.",
+            entries.len(),
+            short_rev(base)
         )
         .into());
     }

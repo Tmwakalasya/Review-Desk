@@ -39,14 +39,21 @@ struct Sidebar: View {
                     }
                 } header: {
                     HStack {
-                        Text(title)
+                        Text(title.uppercased())
+                            .font(Theme.mono(10, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(Theme.tertiary)
                         Spacer()
-                        Text("\(reviews.count)").monospacedDigit()
+                        Text("\(reviews.count)")
+                            .font(Theme.mono(10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.tertiary)
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(Theme.paper)
         .overlay {
             if model.loaded && model.reviews.isEmpty {
                 Text("No reviews yet")
@@ -89,16 +96,16 @@ struct ReviewRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(review.title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(Theme.ui(13, weight: .medium))
                         .lineLimit(2)
                     Spacer(minLength: 6)
                     Text(ago(review.updatedAt))
-                        .font(.system(size: 11).monospacedDigit())
+                        .font(Theme.mono(10.5).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(meta)
-                        .font(.system(size: 11.5))
+                        .font(Theme.ui(11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -110,7 +117,7 @@ struct ReviewRow: View {
                             Text("−\(review.removedLines)")
                                 .foregroundStyle(review.removedLines == 0 ? Theme.tertiary : Theme.red)
                         }
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .font(Theme.mono(10.5, weight: .medium).monospacedDigit())
                         .fixedSize()
                     }
                 }
@@ -120,15 +127,15 @@ struct ReviewRow: View {
                     HStack(spacing: 6) {
                         GeometryReader { bar in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Theme.rule)
-                                Capsule()
+                                RoundedRectangle(cornerRadius: 2).fill(Theme.rule)
+                                RoundedRectangle(cornerRadius: 2)
                                     .fill(viewed == review.files ? Theme.green : Theme.accent)
                                     .frame(width: max(4, bar.size.width * fraction))
                             }
                         }
                         .frame(height: 3)
                         Text("\(viewed)/\(review.files) viewed")
-                            .font(.system(size: 10.5).monospacedDigit())
+                            .font(Theme.mono(10).monospacedDigit())
                             .foregroundStyle(viewed == review.files ? Theme.green : Theme.tertiary)
                             .fixedSize()
                     }

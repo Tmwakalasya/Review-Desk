@@ -11,7 +11,7 @@ struct ReviewPane: View {
                 VStack(spacing: 0) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            ReviewHeader(review: review)
+                            ReviewHeader(review: review, round: round)
                             if review.request != nil || !review.lookFor.isEmpty {
                                 RequestSection(review: review)
                             }
@@ -71,8 +71,8 @@ private struct AttentionSection: View {
                 }
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7).fill(signal.level.softColor))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
+                .background(RoundedRectangle(cornerRadius: 5).fill(signal.level.softColor))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.rule, lineWidth: 1))
             }
         }
     }
@@ -106,21 +106,23 @@ extension AttentionLevel {
 
 private struct ReviewHeader: View {
     let review: Review
+    let round: Round
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("#\(review.id)")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(Theme.mono(12, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
                 StatusPill(status: review.status)
                 Spacer()
                 Text("opened \(ago(review.createdAt))")
-                    .font(.system(size: 11))
+                    .font(Theme.mono(10.5).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
             }
             Text(review.title)
-                .font(.system(size: 18, weight: .semibold))
+                .font(Theme.ui(18, weight: .semibold))
+                .tracking(-0.2)
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -130,7 +132,10 @@ private struct ReviewHeader: View {
 
     private var facts: [(String, String)] {
         var facts = [("folder", review.repoName)]
-        if let branch = review.rounds.last?.branch { facts.append(("arrow.triangle.branch", branch)) }
+        if let branch = round.info.branch ?? review.rounds.last?.branch {
+            facts.append(("arrow.triangle.branch", branch))
+        }
+        facts.append(("number", "base \(shortID(round.info.base))"))
         if let agent = review.agent { facts.append(("cpu", agent)) }
         return facts
     }
@@ -145,7 +150,7 @@ private struct FlowFacts: View {
             HStack(spacing: 12) { labels }
             VStack(alignment: .leading, spacing: 4) { labels }
         }
-        .font(.system(size: 11.5))
+        .font(Theme.ui(11.5))
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
     }
@@ -177,7 +182,7 @@ private struct RequestSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Eyebrow(text: "Request")
                     Text(request)
-                        .font(.system(size: 13))
+                        .font(Theme.ui(13))
                         .foregroundStyle(Theme.ink)
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -197,7 +202,7 @@ private struct RequestSection: View {
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(Theme.tertiary)
                             Text(item)
-                                .font(.system(size: 12.5))
+                                .font(Theme.ui(12.5))
                                 .foregroundStyle(Theme.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -238,14 +243,14 @@ private struct RoundSection: View {
             }
             if let summary = round.info.summary {
                 Text(summary)
-                    .font(.system(size: 12.5))
+                    .font(Theme.ui(12.5))
                     .foregroundStyle(Theme.secondary)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             } else {
                 Text("The agent left no summary for this round.")
-                    .font(.system(size: 12.5))
+                    .font(Theme.ui(12.5))
                     .foregroundStyle(Theme.tertiary)
             }
             if let verdict = round.info.verdict, let at = round.info.verdictAt {
@@ -256,21 +261,37 @@ private struct RoundSection: View {
                     .foregroundStyle(verdict == .approved ? Theme.green : Theme.amber)
             }
             if let interdiff = model.interdiff {
-                Toggle(isOn: Binding(get: { model.onlySinceLastRound }, set: { model.setOnlySinceLastRound($0) })) {
-                    Text("Only changes since round \(interdiff.earlier)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.ink)
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle(isOn: Binding(get: { model.onlySinceLastRound }, set: { model.setOnlySinceLastRound($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Changes since \(interdiff.shortBaselineLabel)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.ink)
+                            if interdiff.cumulative {
+                                Text("Cumulative across rounds \(interdiff.earlier + 1)–\(round.info.number) (includes unreviewed rounds)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    if interdiff.baseMoved {
+                        Label("Base moved since round \(interdiff.earlier); some differences may come from the new base.", systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 6).fill(model.onlySinceLastRound ? Theme.accentSoft : Theme.raised))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule))
+                .background(RoundedRectangle(cornerRadius: 5).fill(model.onlySinceLastRound ? Theme.accentSoft : Theme.raised))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(model.onlySinceLastRound ? Theme.accent.opacity(0.35) : Theme.rule, lineWidth: 1))
             }
             if model.showingInterdiff {
-                Text("This comparison can omit changes from earlier rounds. Turn off Only changes since round to review the full submission before approving.")
+                Text("This comparison can omit changes from earlier rounds. Turn off Changes since \(model.interdiff?.shortBaselineLabel ?? "round 1") to review the full submission before approving.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
             }
@@ -356,8 +377,8 @@ private struct EvidenceSection: View {
                     .foregroundStyle(Theme.tertiary)
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.raised))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.rule))
+                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.raised))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.rule, lineWidth: 1))
             }
         }
     }
@@ -371,13 +392,50 @@ private struct EvidenceSection: View {
 private struct FilesSection: View {
     @Environment(AppModel.self) private var model
     let round: Round
+    @State private var fileFilter = ""
+    @State private var collapsedFolders: Set<String> = []
 
     var body: some View {
+        let filesByPath = Dictionary(uniqueKeysWithValues: round.files.map { ($0.path, $0) })
+        let interdiffByPath: [String: InterdiffFile] = model.showingInterdiff
+            ? Dictionary(uniqueKeysWithValues: (model.interdiff?.files ?? []).map { ($0.path, $0) })
+            : [:]
+        let entries: [FileTreeEntry] = model.visiblePaths.map { path in
+            let file = filesByPath[path]
+            return FileTreeEntry(
+                path: path,
+                viewed: file?.viewed ?? false,
+                commentCount: model.commentCount(for: path),
+                isOmitted: file?.isDiffOmitted ?? false
+            )
+        }
+        let hasDirs = FileTreeBuilder.hasDirectories(entries)
+        let allFolders = hasDirs ? FileTreeBuilder.allFolderPaths(entries: entries) : Set<String>()
+        let allCollapsed = !allFolders.isEmpty && allFolders.isSubset(of: collapsedFolders)
+        let treeRows = FileTreeBuilder.build(
+            entries: entries,
+            filter: fileFilter,
+            collapsedFolders: collapsedFolders
+        )
+
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Eyebrow(text: model.showingInterdiff ? "Changed since round \(model.interdiff?.earlier ?? 1)" : "Files",
-                        trailing: "\(model.visiblePaths.count)")
+            HStack(spacing: 8) {
+                Eyebrow(
+                    text: model.showingInterdiff
+                        ? "Changed since \(model.interdiff?.shortBaselineLabel ?? "round 1")"
+                        : "Files",
+                    trailing: "\(model.visiblePaths.count)"
+                )
                 Spacer()
+                if hasDirs && fileFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(allCollapsed ? "Expand" : "Collapse") {
+                        collapsedFolders = allCollapsed ? [] : allFolders
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.tertiary)
+                    .help(allCollapsed ? "Expand all folders" : "Collapse all folders")
+                }
                 if model.isLatestRound && !model.showingInterdiff {
                     let viewed = round.files.filter(\.viewed).count
                     Text("\(viewed) of \(round.files.count) viewed")
@@ -385,25 +443,135 @@ private struct FilesSection: View {
                         .foregroundStyle(Theme.tertiary)
                 }
             }
+            if model.visiblePaths.count > 1 {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.tertiary)
+                    TextField("Filter files…", text: $fileFilter)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                    if !fileFilter.isEmpty {
+                        Button {
+                            fileFilter = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear file filter")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.raised))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.rule, lineWidth: 1))
+            }
             if model.visiblePaths.isEmpty {
-                Text(model.showingInterdiff ? "No file changed since the previous round." : "No files in this round.")
+                Text(model.showingInterdiff ? "No file changed since \(model.interdiff?.shortBaselineLabel ?? "the earlier round")." : "No files in this round.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.tertiary)
                     .padding(.vertical, 6)
-            }
-            VStack(spacing: 1) {
-                ForEach(model.visiblePaths, id: \.self) { path in
-                    FileRow(path: path, file: round.files.first { $0.path == path },
-                            interdiff: model.showingInterdiff ? model.interdiff?.files.first { $0.path == path } : nil)
+            } else if treeRows.isEmpty {
+                Text("No files match “\(fileFilter)”.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 1) {
+                    ForEach(treeRows) { row in
+                        switch row {
+                        case .folder(let folder):
+                            FolderRow(folder: folder) {
+                                if collapsedFolders.contains(folder.path) {
+                                    collapsedFolders.remove(folder.path)
+                                } else {
+                                    collapsedFolders.insert(folder.path)
+                                }
+                            }
+                        case .file(let fileNode):
+                            FileRow(
+                                path: fileNode.path,
+                                displayName: fileNode.name,
+                                depth: fileNode.depth,
+                                file: filesByPath[fileNode.path],
+                                interdiff: interdiffByPath[fileNode.path]
+                            )
+                        }
+                    }
                 }
             }
         }
+        .onChange(of: model.selectedFile) { _, newPath in
+            guard let newPath else { return }
+            for ancestor in FileTreeBuilder.ancestorPaths(of: newPath) {
+                collapsedFolders.remove(ancestor)
+            }
+        }
+        .onChange(of: model.selectedReviewID) { _, _ in
+            fileFilter = ""
+            collapsedFolders = []
+        }
+    }
+}
+
+private struct FolderRow: View {
+    let folder: FileTreeFolder
+    let onToggle: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 5) {
+                Image(systemName: folder.isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.tertiary)
+                    .frame(width: 11)
+                Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondary)
+                Text(folder.name)
+                    .font(Theme.mono(11.5, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if folder.omittedCount > 0 {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.amber)
+                        .help("\(folder.omittedCount) file(s) with omitted diff in this folder")
+                }
+                if folder.commentCount > 0 && folder.isCollapsed {
+                    Label("\(folder.commentCount)", systemImage: "text.bubble.fill")
+                        .labelStyle(FactLabelStyle())
+                        .font(Theme.mono(10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.accent)
+                }
+                Text("\(folder.fileCount)")
+                    .font(Theme.mono(10.5).monospacedDigit())
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .padding(.leading, 6 + CGFloat(folder.depth) * 12)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(hovering ? Theme.rule.opacity(0.45) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 
 private struct FileRow: View {
     @Environment(AppModel.self) private var model
     let path: String
+    let displayName: String
+    let depth: Int
     let file: RoundFile?
     let interdiff: InterdiffFile?
     @State private var hovering = false
@@ -411,14 +579,29 @@ private struct FileRow: View {
     var body: some View {
         let selected = model.selectedFile == path
         let comments = model.commentCount(for: path)
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             if let change = file?.change {
                 ChangeBadge(change: change)
             } else {
                 ChangeBadge(change: .modified).opacity(0.4)
             }
-            PathLabel(path: path, size: 11.5)
+            if depth > 0 {
+                Text(displayName)
+                    .font(Theme.mono(11.5, weight: .medium))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(path)
+            } else {
+                PathLabel(path: path, size: 11.5)
+            }
             Spacer(minLength: 4)
+            if file?.isDiffOmitted == true {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.amber)
+                    .help(file?.notice ?? "Diff omitted; inspect directly in repository.")
+            }
             if comments > 0 {
                 Label("\(comments)", systemImage: "text.bubble.fill")
                     .labelStyle(FactLabelStyle())
@@ -445,11 +628,16 @@ private struct FileRow: View {
                 .help(file.viewed ? "Mark as not viewed" : "Mark as viewed")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, 8 + CGFloat(depth) * 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 5.5)
         .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(selected ? Theme.accentSoft : hovering ? Theme.rule.opacity(0.5) : .clear))
+            RoundedRectangle(cornerRadius: 5)
+                .fill(selected ? Theme.accentSoft : hovering ? Theme.rule.opacity(0.5) : .clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(selected ? Theme.accent.opacity(0.28) : .clear, lineWidth: 1)
+                ))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { model.selectFile(path) }
@@ -472,16 +660,62 @@ private struct DecisionBar: View {
     let round: Round
 
     var body: some View {
+        let omitted = round.omittedFiles
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Theme.ink)
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.secondary)
+            if model.canDecide && !omitted.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(omitted.count == 1 ? "1 file has an omitted or truncated diff" : "\(omitted.count) files have omitted or truncated diffs")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                        Text("\(omittedSummary(omitted)) — inspect directly in the repository before approving.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    if let first = omitted.first {
+                        Button("Inspect") {
+                            if model.showingInterdiff { model.setOnlySinceLastRound(false) }
+                            model.selectFile(first.path)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                    }
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.amberSoft))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.amber.opacity(0.35), lineWidth: 1))
             }
-            .lineLimit(1)
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(Theme.ui(12.5, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                    Text(detail)
+                        .font(Theme.ui(11.5))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 4)
+                if !round.comments.isEmpty {
+                    Button {
+                        model.copyFeedback()
+                    } label: {
+                        Label("Copy feedback", systemImage: "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.secondary)
+                    .fixedSize()
+                    .help("Copy round comments as Markdown for any coding agent (⌥⌘C)")
+                }
+            }
             if model.canDecide {
                 HStack(spacing: 8) {
                     Button { model.decide(.changesRequested) } label: {
@@ -504,6 +738,14 @@ private struct DecisionBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Theme.paper)
+    }
+
+    private func omittedSummary(_ files: [RoundFile]) -> String {
+        let names = files.prefix(2).map { URL(fileURLWithPath: $0.path).lastPathComponent }
+        if files.count <= 2 {
+            return names.joined(separator: ", ")
+        }
+        return "\(names.joined(separator: ", ")) +\(files.count - 2) more"
     }
 
     private var title: String {

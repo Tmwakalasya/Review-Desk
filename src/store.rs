@@ -283,6 +283,14 @@ impl Review {
             .and_then(|name| name.to_str())
             .unwrap_or(&self.repo_root)
     }
+
+    /// Most recent round strictly before `before_round` that has a reviewer verdict.
+    pub fn last_reviewed_round_before(&self, before_round: i64) -> Option<&RoundInfo> {
+        self.rounds
+            .iter()
+            .filter(|round| round.number < before_round && round.verdict.is_some())
+            .max_by_key(|round| round.number)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -847,6 +855,53 @@ impl Store {
     /// tree. Used for interdiffs, exports, and historical lookups.
     pub fn round_stored(&self, review_id: i64, number: Option<i64>) -> Result<Round> {
         self.load_round(review_id, number, false)
+    }
+
+    /// Compare `target_round` (or the latest round when `None`) against the last
+    /// reviewed/decided round before it, falling back to the immediately preceding
+    /// round if none was decided yet. Reads only stored rounds without invoking Git.
+    pub fn interdiff_since_last_reviewed(
+        &self,
+        review_id: i64,
+        target_round: Option<i64>,
+    ) -> Result<crate::interdiff::Comparison> {
+        let review = self.review(review_id)?;
+        let to = match target_round {
+            Some(number) => {
+                if !review.rounds.iter().any(|round| round.number == number) {
+                    return Err(format!("Review #{review_id} has no round {number}").into());
+                }
+                number
+            }
+            None => review.latest()?.number,
+        };
+        let baseline = crate::interdiff::default_baseline(&review.rounds, to)
+            .ok_or_else(|| format!("Round {to} has no earlier round."))?;
+        let earlier = self.round_stored(review_id, Some(baseline.round))?;
+        let later = self.round_stored(review_id, Some(to))?;
+        Ok(crate::interdiff::compare(&earlier, &later, baseline.reason))
+    }
+
+    /// Compare two explicit stored rounds (`earlier < later`) without invoking Git.
+    pub fn interdiff_between(
+        &self,
+        review_id: i64,
+        earlier: i64,
+        later: i64,
+    ) -> Result<crate::interdiff::Comparison> {
+        if earlier < 1 || earlier >= later {
+            return Err(format!(
+                "Interdiff baseline round {earlier} must be at least 1 and before round {later}."
+            )
+            .into());
+        }
+        let earlier_round = self.round_stored(review_id, Some(earlier))?;
+        let later_round = self.round_stored(review_id, Some(later))?;
+        Ok(crate::interdiff::compare(
+            &earlier_round,
+            &later_round,
+            crate::interdiff::BaselineReason::Explicit,
+        ))
     }
 
     /// A round with its files and comments; the latest round when `number` is `None`.
@@ -1895,6 +1950,35 @@ fn attention_signals(
         );
     }
 
+    let omitted: Vec<&str> = files
+        .iter()
+        .filter(|file| is_diff_omitted(&file.file))
+        .map(|file| file.file.path.as_str())
+        .collect();
+    if !omitted.is_empty() {
+        let preview = if omitted.len() <= 3 {
+            omitted.join(", ")
+        } else {
+            format!(
+                "{}, and {} more",
+                omitted[..3].join(", "),
+                omitted.len() - 3
+            )
+        };
+        add(
+            "omitted_file_diffs",
+            AttentionLevel::Caution,
+            if omitted.len() == 1 {
+                "1 file has an omitted or truncated diff".into()
+            } else {
+                format!("{} files have omitted or truncated diffs", omitted.len())
+            },
+            format!(
+                "{preview} could not be diffed as text (binary, over the 512 KiB limit, symlink, or submodule). Inspect them directly in the repository before approving."
+            ),
+        );
+    }
+
     let stale = evidence.iter().filter(|item| item.stale).count();
     if stale > 0 {
         add(
@@ -1951,6 +2035,12 @@ fn attention_signals(
     }
 
     signals
+}
+
+fn is_diff_omitted(file: &FileChange) -> bool {
+    file.patch.is_none()
+        && ((file.change != Change::Added && file.before.is_none())
+            || (file.change != Change::Deleted && file.after.is_none()))
 }
 
 fn has_table(conn: &Connection, table: &str) -> Result<bool> {

@@ -95,7 +95,10 @@ pub(crate) fn run(root: &Path, args: &[&OsStr], optional: bool) -> Result<Option
             eprintln!("Could not reap Git after a capture error: {error}");
         }
         read?;
-        return Err("A Git result exceeds 8 MiB. Review a smaller change set.".into());
+        return Err(
+            "A Git result exceeds 8 MiB. Narrow the comparison with `--base <rev>` (e.g. `--base HEAD~1`) or review a smaller change set."
+                .into(),
+        );
     }
     let status = child.wait()?;
     if status.success() {
@@ -142,7 +145,7 @@ pub(crate) fn run_with_input(
         let _ = writer.join();
         read?;
         return Err(format!(
-            "A Git result exceeds {} MiB. Review a smaller change set.",
+            "A Git result exceeds {} MiB. Narrow the comparison with `--base <rev>` (e.g. `--base HEAD~1`) or review a smaller change set.",
             cap / 1024 / 1024
         )
         .into());
@@ -209,7 +212,7 @@ fn parse_status(bytes: &[u8]) -> Result<Vec<ChangedFile>> {
     }
     if files.len() > MAX_FILES {
         return Err(format!(
-            "{} changed files exceed the {MAX_FILES}-file limit",
+            "{} changed files exceed the {MAX_FILES}-file limit. Commit or stash unrelated changes, or use `review-desk submit --base <rev>` to scope the comparison to a smaller range.",
             files.len()
         )
         .into());
@@ -277,7 +280,8 @@ fn new_file(root: &Path, relative: &str) -> Result<DiffSection> {
         (
             "notice",
             format!(
-                "New file is {} bytes; preview limit is 256 KiB.",
+                "New file is {} KiB ({} bytes), over the 256 KiB preview limit — content omitted. Inspect it directly in the repository.",
+                metadata.len().div_ceil(1024),
                 metadata.len()
             ),
         )
@@ -290,7 +294,8 @@ fn new_file(root: &Path, relative: &str) -> Result<DiffSection> {
         if bytes.len() as u64 > MAX_NEW_FILE {
             (
                 "notice",
-                "File grew beyond the 256 KiB preview limit during capture.".into(),
+                "File grew beyond the 256 KiB preview limit during capture — content omitted. Inspect it directly in the repository."
+                    .into(),
             )
         } else if bytes.contains(&0) {
             (

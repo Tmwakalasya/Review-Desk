@@ -277,3 +277,24 @@ fn invalid_repository_exits_with_error_and_creates_no_report() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("review-desk:"));
     assert!(!output.exists());
 }
+
+#[test]
+fn large_file_and_file_count_caps_give_actionable_guidance() {
+    let repo = Repository::new();
+    repo.write("oversized.txt", vec![b'a'; 256 * 1024 + 10]);
+    let single = git::capture(&repo.0).unwrap();
+    let notice = &single.files[0].sections[0].text;
+    assert!(
+        notice.contains("256 KiB") && notice.contains("content omitted"),
+        "{notice}"
+    );
+
+    for i in 0..301 {
+        repo.write(&format!("f{i}.txt"), "x\n");
+    }
+    let err = git::capture(&repo.0).unwrap_err().to_string();
+    assert!(
+        err.contains("300-file limit") && err.contains("--base <rev>"),
+        "{err}"
+    );
+}

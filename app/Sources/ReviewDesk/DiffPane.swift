@@ -130,6 +130,7 @@ private struct FileDiff: View {
         let hasPatch = file.patch?.isEmpty == false
         let isCollapsed = isGeneratedOrLockfile && hasPatch && !showCollapsedDiff
         let rows = isCollapsed ? [] : DiffParser.contextualRows(file.patch, before: file.beforeText, after: file.afterText, expanded: expanded)
+        let intraline: [Int: [WordDiff.Span]] = isCollapsed ? [:] : WordDiff.highlights(for: rows)
         let anchored = anchor(file.comments, to: rows)
         let hunkIDs = rows.filter { $0.kind == .hunk }.map(\.id)
         let matchIDs = (searchVisible && !isCollapsed) ? DiffParser.matchingRowIDs(query: searchQuery, in: rows) : []
@@ -246,7 +247,7 @@ private struct FileDiff: View {
                                 }
                                 if split {
                                     HStack(spacing: 0) {
-                                        Text(model.showingInterdiff ? "Round \(model.interdiff?.earlier ?? 1)" : "Before")
+                                        Text(model.showingInterdiff ? splitEarlierHeader : "Before")
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                         Text(model.showingInterdiff ? "Round \(model.selectedRound ?? 1)" : "After")
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -265,10 +266,10 @@ private struct FileDiff: View {
                                 if !anchored.loose.isEmpty || !anchored.earlierLoose.isEmpty || looseDraft(rows: rows) != nil {
                                     VStack(alignment: .leading, spacing: 8) {
                                         ForEach(anchored.earlierLoose) { comment in
-                                            CommentCard(comment: comment, canDelete: false, place: place(of: comment), round: model.interdiff?.earlier)
+                                            CommentCard(comment: comment, canDelete: false, place: place(of: comment), round: model.interdiff?.earlier, originalText: file.beforeText)
                                         }
                                         ForEach(anchored.loose) { comment in
-                                            CommentCard(comment: comment, canDelete: model.canComment, place: place(of: comment))
+                                            CommentCard(comment: comment, canDelete: model.canComment, place: place(of: comment), originalText: originalText(for: comment))
                                         }
                                         if let draft = looseDraft(rows: rows) {
                                             Composer(anchor: anchorLabel(draft))
@@ -279,12 +280,12 @@ private struct FileDiff: View {
                                 if split {
                                     ForEach(DiffParser.pairs(rows)) { pair in
                                         if let heading = pair.heading {
-                                            codeRow(heading, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
+                                            codeRow(heading, intraline: intraline, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
                                                 .id(heading.id)
                                         } else {
                                             HStack(alignment: .top, spacing: 0) {
-                                                splitCell(pair.left, side: .old, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
-                                                splitCell(pair.right, side: .new, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
+                                                splitCell(pair.left, side: .old, intraline: intraline, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
+                                                splitCell(pair.right, side: .new, intraline: intraline, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
                                             }
                                             .id(pair.id)
                                             .fixedSize(horizontal: false, vertical: true)
@@ -296,7 +297,7 @@ private struct FileDiff: View {
                                     }
                                 } else {
                                     ForEach(rows) { row in
-                                        codeRow(row, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
+                                        codeRow(row, intraline: intraline, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
                                             .id(row.id)
                                         annotations(row, anchored: anchored, rows: rows, split: false)
                                     }
@@ -433,10 +434,10 @@ private struct FileDiff: View {
                 if !anchored.loose.isEmpty || !anchored.earlierLoose.isEmpty || looseDraft(rows: rows) != nil {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(anchored.earlierLoose) { comment in
-                            CommentCard(comment: comment, canDelete: false, place: place(of: comment), round: model.interdiff?.earlier)
+                            CommentCard(comment: comment, canDelete: false, place: place(of: comment), round: model.interdiff?.earlier, originalText: file.beforeText)
                         }
                         ForEach(anchored.loose) { comment in
-                            CommentCard(comment: comment, canDelete: model.canComment, place: place(of: comment))
+                            CommentCard(comment: comment, canDelete: model.canComment, place: place(of: comment), originalText: originalText(for: comment))
                         }
                         if let draft = looseDraft(rows: rows) {
                             Composer(anchor: anchorLabel(draft))
@@ -467,8 +468,8 @@ private struct FileDiff: View {
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.paper))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.rule))
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule, lineWidth: 1))
                 .padding(.top, 48)
             }
             .frame(maxWidth: .infinity)
@@ -560,8 +561,19 @@ private struct FileDiff: View {
         return .none
     }
 
+    private var splitEarlierHeader: String {
+        guard let interdiff = model.interdiff else { return "Before" }
+        return interdiff.baselineReason == .lastReviewed
+            ? "Round \(interdiff.earlier) · last reviewed"
+            : "Round \(interdiff.earlier)"
+    }
+
+    private func originalText(for comment: Comment) -> String? {
+        comment.side == .old ? file.beforeText : file.afterText
+    }
+
     @ViewBuilder
-    private func codeRow(_ row: DiffRow, matchSet: Set<Int>, activeMatchRowID: Int?) -> some View {
+    private func codeRow(_ row: DiffRow, intraline: [Int: [WordDiff.Span]], matchSet: Set<Int>, activeMatchRowID: Int?) -> some View {
         if row.kind == .gap {
             HStack(spacing: 10) {
                 Button {
@@ -581,6 +593,7 @@ private struct FileDiff: View {
             DiffRowView(
                 row: row,
                 spans: spans(row),
+                intralineSpans: intraline[row.id],
                 commentSide: commentSide(for: row),
                 onComment: { side, line, extendRange in
                     model.selectCommentLine(path: file.path, line: line, side: side, extendRange: extendRange)
@@ -598,7 +611,7 @@ private struct FileDiff: View {
     }
 
     @ViewBuilder
-    private func splitCell(_ row: DiffRow?, side: Side, matchSet: Set<Int>, activeMatchRowID: Int?) -> some View {
+    private func splitCell(_ row: DiffRow?, side: Side, intraline: [Int: [WordDiff.Span]], matchSet: Set<Int>, activeMatchRowID: Int?) -> some View {
         if let row {
             let inDraft = isInDraftRange(row, displaySide: side)
             let matchState = searchMatchState(for: row, matchSet: matchSet, activeMatchRowID: activeMatchRowID)
@@ -611,6 +624,7 @@ private struct FileDiff: View {
             DiffRowView(
                 row: row,
                 spans: spans(row, side: side),
+                intralineSpans: intraline[row.id],
                 commentSide: side == .old ? (file.canCommentOld ? row.old.map { (.old, $0) } : nil)
                     : (file.canCommentNew ? row.new.map { (.new, $0) } : nil),
                 onComment: { side, line, extendRange in
@@ -635,7 +649,8 @@ private struct FileDiff: View {
                 comment: comment,
                 canDelete: false,
                 place: (split || comment.isRange) ? earlierPlace(of: comment) : nil,
-                round: model.interdiff?.earlier
+                round: model.interdiff?.earlier,
+                originalText: file.beforeText
             )
             .padding(.leading, split ? 16 : codeInset).padding(.trailing, 20).padding(.vertical, 6)
         }
@@ -643,7 +658,8 @@ private struct FileDiff: View {
             CommentCard(
                 comment: comment,
                 canDelete: model.canComment,
-                place: (split || comment.isRange) ? place(of: comment) : nil
+                place: (split || comment.isRange) ? place(of: comment) : nil,
+                originalText: originalText(for: comment)
             )
             .padding(.leading, split ? 16 : codeInset).padding(.trailing, 20).padding(.vertical, 6)
         }
@@ -762,12 +778,13 @@ private struct FileHeader: View {
     }
 
     private var subtitle: String? {
-        if let kind = file.interdiffKind, let earlier = model.interdiff?.earlier {
+        if let kind = file.interdiffKind, let interdiff = model.interdiff {
+            let baseline = interdiff.shortBaselineLabel
             switch kind {
-            case .changed: return file.backToBase ? "Reverted to the base version since round \(earlier)" : "Changes since round \(earlier)"
-            case .created: return "New since round \(earlier)"
-            case .removed: return "Removed since round \(earlier)"
-            case .unreadable: return "Changed since round \(earlier)"
+            case .changed: return file.backToBase ? "Reverted to the base version since \(baseline)" : "Changes since \(baseline)"
+            case .created: return "New since \(baseline)"
+            case .removed: return "Removed since \(baseline)"
+            case .unreadable: return "Changed since \(baseline)"
             }
         }
         if let previous = file.previousPath { return "Renamed from \(previous)" }
@@ -782,6 +799,7 @@ private enum SearchMatchState {
 private struct DiffRowView: View {
     let row: DiffRow
     let spans: [SyntaxSpan]?
+    var intralineSpans: [WordDiff.Span]? = nil
     @State private var hovered = false
     let commentSide: (Side, Int64)?
     let onComment: (Side, Int64, Bool) -> Void
@@ -872,6 +890,22 @@ private struct DiffRowView: View {
             part.foregroundColor = token.kind.color
             result.append(part)
         }
+        if let intralineSpans, !intralineSpans.isEmpty, row.kind == .added || row.kind == .removed {
+            let plain = String(result.characters)
+            if plain == row.text {
+                let intralineColor = row.kind == .added ? Theme.addedInline : Theme.removedInline
+                for span in intralineSpans {
+                    guard span.lowerBound >= 0,
+                          span.lowerBound < span.upperBound,
+                          let startStr = plain.index(plain.startIndex, offsetBy: span.lowerBound, limitedBy: plain.endIndex),
+                          let endStr = plain.index(plain.startIndex, offsetBy: span.upperBound, limitedBy: plain.endIndex),
+                          let lower = AttributedString.Index(startStr, within: result),
+                          let upper = AttributedString.Index(endStr, within: result)
+                    else { continue }
+                    result[lower..<upper].backgroundColor = intralineColor
+                }
+            }
+        }
         if searchMatch != .none, !searchQuery.isEmpty {
             let plain = String(result.characters)
             var cursor = plain.startIndex
@@ -957,30 +991,39 @@ struct CommentCard: View {
     var place: String? = nil
     /// Set for comments from an earlier round.
     var round: Int64? = nil
+    /// Source text for the commented file side, used to render red `−` lines in suggestion cards.
+    var originalText: String? = nil
     @State private var hovering = false
 
     var body: some View {
+        let segments = CommentMarkdown.parse(comment.body)
+        let originalLines = CommentMarkdown.extractOriginalLines(
+            text: originalText,
+            line: comment.line,
+            endLine: comment.endLine
+        )
         HStack(alignment: .top, spacing: 10) {
             Text("Y")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(Theme.accentSoft))
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text("You").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink)
                     if let round {
-                        Text("Round \(round)")
-                            .font(.system(size: 10.5, weight: .medium))
+                        Text("ROUND \(round)")
+                            .font(Theme.mono(9.5, weight: .semibold))
+                            .tracking(0.4)
                             .foregroundStyle(Theme.amber)
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Theme.amberSoft))
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.amberSoft))
                     }
                     if let place {
-                        Text(place).font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                        Text(place).font(Theme.mono(11)).foregroundStyle(Theme.secondary)
                     }
-                    Text(ago(comment.createdAt)).font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+                    Text(ago(comment.createdAt)).font(Theme.mono(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
                     Spacer()
                     if canDelete {
                         Button {
@@ -994,20 +1037,142 @@ struct CommentCard: View {
                         .help("Delete comment")
                     }
                 }
-                Text(comment.body)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.ink)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .text(let prose):
+                        Text(prose)
+                            .font(Theme.ui(13))
+                            .foregroundStyle(Theme.ink)
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    case .suggestion(let suggestedCode):
+                        SuggestionDiffCard(
+                            originalLines: originalLines,
+                            suggestedCode: suggestedCode
+                        )
+                    }
+                }
             }
         }
         .padding(12)
         .frame(maxWidth: 680, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(round == nil ? Theme.raised : Theme.paper))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule))
+        .background(RoundedRectangle(cornerRadius: 6).fill(round == nil ? Theme.raised : Theme.paper))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule, lineWidth: 1))
         .shadow(color: .black.opacity(round == nil ? 0.04 : 0), radius: 2, y: 1)
         .onHover { hovering = $0 }
+    }
+}
+
+private struct SuggestionDiffCard: View {
+    @Environment(AppModel.self) private var model
+    let originalLines: [String]?
+    let suggestedCode: String
+
+    var body: some View {
+        let removed = (originalLines ?? []).map { $0.replacingOccurrences(of: "\t", with: "    ") }
+        let added = suggestedCode.isEmpty
+            ? []
+            : suggestedCode.components(separatedBy: "\n").map { $0.replacingOccurrences(of: "\t", with: "    ") }
+        let pairCount = min(removed.count, added.count)
+        let pairedSpans: [(old: [WordDiff.Span], new: [WordDiff.Span])] = (0..<pairCount).map { idx in
+            WordDiff.diffLines(old: removed[idx], new: added[idx])
+        }
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Theme.green)
+                Text("Suggested change")
+                    .font(Theme.mono(10.5, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(suggestedCode, forType: .string)
+                    model.show("Suggested code copied.")
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Copy suggested replacement code")
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Theme.paper)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(removed.enumerated()), id: \.offset) { idx, line in
+                    suggestionLine(
+                        marker: "−",
+                        text: line,
+                        spans: idx < pairCount ? pairedSpans[idx].old : [],
+                        isAdded: false
+                    )
+                }
+                if added.isEmpty {
+                    Text("Delete selected line(s)")
+                        .font(.system(size: 11).italic())
+                        .foregroundStyle(Theme.tertiary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                } else {
+                    ForEach(Array(added.enumerated()), id: \.offset) { idx, line in
+                        suggestionLine(
+                            marker: "+",
+                            text: line,
+                            spans: idx < pairCount ? pairedSpans[idx].new : [],
+                            isAdded: true
+                        )
+                    }
+                }
+            }
+            .padding(.vertical, 3)
+        }
+        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.canvas))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule))
+    }
+
+    private func suggestionLine(marker: String, text: String, spans: [WordDiff.Span], isAdded: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Text(marker)
+                .font(Theme.codeSmall)
+                .foregroundStyle(isAdded ? Theme.green : Theme.red)
+                .frame(width: 18)
+            Text(attributed(text: text, spans: spans, isAdded: isAdded))
+                .font(Theme.codeSmall)
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding(.trailing, 8)
+        }
+        .padding(.vertical, 1.5)
+        .background(isAdded ? Theme.addedRow : Theme.removedRow)
+    }
+
+    private func attributed(text: String, spans: [WordDiff.Span], isAdded: Bool) -> AttributedString {
+        let display = text.isEmpty ? " " : text
+        var result = AttributedString(display)
+        guard !spans.isEmpty, !text.isEmpty else { return result }
+        let color = isAdded ? Theme.addedInline : Theme.removedInline
+        for span in spans {
+            guard span.lowerBound >= 0,
+                  span.lowerBound < span.upperBound,
+                  let startStr = text.index(text.startIndex, offsetBy: span.lowerBound, limitedBy: text.endIndex),
+                  let endStr = text.index(text.startIndex, offsetBy: span.upperBound, limitedBy: text.endIndex),
+                  let lower = AttributedString.Index(startStr, within: result),
+                  let upper = AttributedString.Index(endStr, within: result)
+            else { continue }
+            result[lower..<upper].backgroundColor = color
+        }
+        return result
     }
 }
 
@@ -1023,14 +1188,14 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: text)
-                    .font(.system(size: 13))
+                    .font(Theme.ui(13))
                     .scrollContentBackground(.hidden)
                     .focused($focused)
                     .frame(minHeight: 64, maxHeight: 180)
                     .fixedSize(horizontal: false, vertical: true)
                 if text.wrappedValue.isEmpty {
                     Text("What should the agent change?")
-                        .font(.system(size: 13))
+                        .font(Theme.ui(13))
                         .foregroundStyle(Theme.tertiary)
                         .padding(.leading, 5)
                         .allowsHitTesting(false)
@@ -1079,6 +1244,25 @@ struct Composer: View {
                         .accessibilityLabel("Extend line range")
                     }
                     .fixedSize()
+                    Button {
+                        model.insertSuggestionTemplate()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("±")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            Text("Suggestion")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Theme.paper))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.rule))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.secondary)
+                    .help("Insert a suggested code edit for the selected line(s)")
+                    .accessibilityLabel("Insert suggestion")
+                    .fixedSize()
                     ViewThatFits(in: .horizontal) {
                         Text("Shift-click another line to extend range")
                             .fixedSize()
@@ -1104,8 +1288,8 @@ struct Composer: View {
         }
         .padding(12)
         .frame(maxWidth: 680, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.rule))
+        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.raised))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule, lineWidth: 1))
         .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
         .onAppear { focused = true }
     }

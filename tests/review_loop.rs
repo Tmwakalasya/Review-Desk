@@ -1251,3 +1251,175 @@ fn bridge_supports_range_comments_delete_review_and_list_diffstats() {
     assert_eq!(remaining[0]["id"], 2);
     assert_eq!(remaining[0]["title"], "Keep this review");
 }
+
+#[test]
+fn bridge_cumulative_interdiff_spans_unreviewed_rounds_and_supports_explicit_baseline() {
+    use review_desk::bridge::handle;
+
+    let repo = Repository::new();
+    repo.write("alpha.rs", "fn a() -> i32 { 1 }\n");
+    repo.write("beta.rs", "fn b() -> i32 { 1 }\n");
+    repo.commit();
+
+    repo.write("alpha.rs", "fn a() -> i32 { 2 }\n");
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Multi-round agent loop"]);
+
+    let call = |request: &str| -> serde_json::Value {
+        serde_json::from_str(&handle(&desk.db, request)).unwrap()
+    };
+
+    // Reviewer requests changes on round 1.
+    assert!(
+        call(
+            r#"{"op":"verdict","id":1,"round":1,"verdict":"changes_requested","note":"Update alpha and beta"}"#
+        )["ok"]
+        .is_object()
+    );
+
+    // Agent submits round 2 (edits alpha) and then round 3 (edits beta) while reviewer is away.
+    repo.write("alpha.rs", "fn a() -> i32 { 3 }\n");
+    desk.ok(&["submit", "--review", "1", "--summary", "Round 2 alpha"]);
+
+    repo.write("beta.rs", "fn b() -> i32 { 2 }\n");
+    desk.ok(&["submit", "--review", "1", "--summary", "Round 3 beta"]);
+
+    // Default interdiff for round 3 compares against round 1 (last reviewed) cumulatively.
+    let cumulative = call(r#"{"op":"interdiff","id":1,"number":3}"#);
+    assert_eq!(cumulative["ok"]["earlier"], 1);
+    assert_eq!(cumulative["ok"]["later"], 3);
+    assert_eq!(cumulative["ok"]["baseline_reason"], "last_reviewed");
+    assert_eq!(cumulative["ok"]["cumulative"], true);
+    assert_eq!(cumulative["ok"]["skipped_rounds"], 1);
+    let paths: Vec<&str> = cumulative["ok"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"alpha.rs"), "{paths:?}");
+    assert!(paths.contains(&"beta.rs"), "{paths:?}");
+
+    // Explicit baseline round 2 compares only round 2 -> round 3.
+    let explicit = call(r#"{"op":"interdiff","id":1,"number":3,"earlier":2}"#);
+    assert_eq!(explicit["ok"]["earlier"], 2);
+    assert_eq!(explicit["ok"]["later"], 3);
+    assert_eq!(explicit["ok"]["baseline_reason"], "explicit");
+    assert_eq!(explicit["ok"]["cumulative"], false);
+    let explicit_paths: Vec<&str> = explicit["ok"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(explicit_paths, vec!["beta.rs"]);
+}
+
+#[test]
+fn suggested_code_edits_and_omitted_diff_notices_surface_cleanly() {
+    use review_desk::feedback;
+
+    let repo = Repository::new();
+    repo.write("lib.rs", "let retries = 1;\nlet timeout = 5;\n");
+    repo.commit();
+
+    repo.write("lib.rs", "let retries = 2;\nlet timeout = 5;\n");
+    repo.write("huge.txt", vec![b'x'; 512 * 1024 + 64]);
+    let desk = Desk::new(&repo);
+    desk.ok(&["submit", "--title", "Suggestions and large file"]);
+
+    let mut store = Store::open(&desk.db).unwrap();
+    let round = store.round(1, Some(1)).unwrap();
+
+    // Oversized file gets an actionable notice and triggers the omitted_file_diffs attention signal.
+    let huge = round
+        .files
+        .iter()
+        .find(|f| f.file.path == "huge.txt")
+        .unwrap();
+    let notice = huge.file.notice.as_deref().unwrap();
+    assert!(
+        notice.contains("over the 512 KiB limit")
+            && notice.contains("diff omitted")
+            && notice.contains("--base <rev>"),
+        "{notice}"
+    );
+    let omitted_signal = round
+        .attention
+        .iter()
+        .find(|s| s.code == "omitted_file_diffs")
+        .expect("expected omitted_file_diffs attention signal");
+    assert!(omitted_signal.advisory);
+    assert!(omitted_signal.detail.contains("huge.txt"));
+
+    // Comment containing a ```suggestion block.
+    let body = "Use 3 retries for transient errors:\n\n```suggestion\nlet retries = 3;\n```";
+    store
+        .add_comment(
+            1,
+            1,
+            &NewComment {
+                path: Some("lib.rs"),
+                line: Some((1, Side::New)),
+                end_line: None,
+                body,
+            },
+        )
+        .unwrap();
+
+    // Clipboard markdown formatter works even before a verdict is recorded.
+    let review = store.review(1).unwrap();
+    let updated_round = store.round(1, Some(1)).unwrap();
+    let clipboard = feedback::render_comments_markdown(&review, &updated_round);
+    assert!(clipboard.contains("lib.rs:1"), "{clipboard}");
+    assert!(
+        clipboard.contains("```suggestion\nlet retries = 3;\n```"),
+        "{clipboard}"
+    );
+    assert!(
+        clipboard.contains("concrete replacement code"),
+        "{clipboard}"
+    );
+
+    // Extract suggestions directly (both backtick and tilde fences, ignoring unclosed fences).
+    assert_eq!(
+        feedback::extract_suggestions(body),
+        vec!["let retries = 3;"]
+    );
+    assert_eq!(
+        feedback::extract_suggestions("~~~suggestion\na\nb\n~~~\n```suggestion\nunclosed"),
+        vec!["a\nb"]
+    );
+
+    // After requesting changes, both Markdown and JSON feedback expose the suggestion cleanly.
+    store
+        .set_verdict(1, 1, Verdict::ChangesRequested, None)
+        .unwrap();
+    let (code, md) = desk.feedback(&["1"]);
+    assert_eq!(code, 3);
+    assert!(md.contains("```suggestion\nlet retries = 3;\n```"), "{md}");
+    assert!(md.contains("concrete replacement code"), "{md}");
+
+    let (code, raw_json) = desk.feedback(&["1", "--json"]);
+    assert_eq!(code, 3);
+    let payload: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(
+        payload["comments"][0]["suggestions"],
+        serde_json::json!(["let retries = 3;"])
+    );
+
+    // Hitting the 300-file cap in snapshot::capture gives concrete --base guidance.
+    fs::create_dir_all(repo.0.join("bulk")).unwrap();
+    for i in 0..305 {
+        repo.write(&format!("bulk/f{i}.txt"), "x\n");
+    }
+    let root = snapshot::repository_root(&repo.0).unwrap();
+    let base = snapshot::resolve_base(&root, None).unwrap();
+    let cap_err = snapshot::capture(&root, &base).unwrap_err().to_string();
+    assert!(
+        cap_err.contains("300-file limit")
+            && cap_err.contains("--base <rev>")
+            && cap_err.contains(snapshot::short_rev(&base)),
+        "{cap_err}"
+    );
+}

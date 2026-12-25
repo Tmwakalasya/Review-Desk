@@ -4,7 +4,7 @@
 use crate::store::{
     EvidenceProvenance, NewComment, NewEvidence, Side, Store, Verdict, default_path,
 };
-use crate::{AGENT_GUIDE, Result, interdiff};
+use crate::{AGENT_GUIDE, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
@@ -63,6 +63,8 @@ enum Request {
     Interdiff {
         id: i64,
         number: i64,
+        #[serde(default)]
+        earlier: Option<i64>,
     },
     // Every write names the round on screen; the store rejects stale rounds.
     Comment {
@@ -197,17 +199,16 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             )?;
             json!({"evidence_id": id, "verified": false})
         }
-        Request::Interdiff { id, number } => {
-            if number <= 1 {
-                return Err(format!("Round {number} has no earlier round.").into());
-            }
-            let earlier = store.round_stored(id, Some(number - 1))?;
-            let later = store.round_stored(id, Some(number))?;
-            json!({
-                "earlier": earlier.info.number,
-                "base_moved": earlier.info.base != later.info.base,
-                "files": interdiff::between(&earlier, &later),
-            })
+        Request::Interdiff {
+            id,
+            number,
+            earlier,
+        } => {
+            let comparison = match earlier {
+                Some(from) => store.interdiff_between(id, from, number)?,
+                None => store.interdiff_since_last_reviewed(id, Some(number))?,
+            };
+            serde_json::to_value(comparison)?
         }
         Request::Comment {
             id,

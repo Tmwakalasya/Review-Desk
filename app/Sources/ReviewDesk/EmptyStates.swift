@@ -23,9 +23,9 @@ struct NoReviewsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Image(systemName: "tray").font(.system(size: 28, weight: .light)).foregroundStyle(Theme.accent)
-            Text("Ready for your first review").font(.system(size: 22, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text("Ready for your first review").font(Theme.ui(22, weight: .semibold)).tracking(-0.3).foregroundStyle(Theme.ink)
             Text("Set up a project so your coding agent can submit its work here. You’ll review the changes and send feedback from this window.")
-                .font(.system(size: 14)).lineSpacing(3).foregroundStyle(Theme.secondary)
+                .font(Theme.ui(14)).lineSpacing(3).foregroundStyle(Theme.secondary)
             HStack(spacing: 12) {
                 Button("Set up a project", action: onboarding.showSetup).buttonStyle(.primary)
                 Button("Try a sample review", action: onboarding.startTutorial).buttonStyle(.secondary)
@@ -41,10 +41,10 @@ struct ToastView: View {
         Label(toast.message, systemImage: toast.kind == .error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(toast.kind == .error ? Theme.red : Theme.ink)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(Capsule().fill(toast.kind == .error ? Theme.redSoft : Theme.raised))
-            .overlay(Capsule().strokeBorder(Theme.rule))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(toast.kind == .error ? Theme.redSoft : Theme.raised))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.rule, lineWidth: 1))
             .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
             .padding(.bottom, 18)
             .transition(.move(edge: .bottom).combined(with: .opacity))

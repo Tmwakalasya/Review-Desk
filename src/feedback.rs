@@ -41,6 +41,98 @@ fn visible<'a>(review: &Review, round: &'a Round) -> Vec<&'a Comment> {
     }
 }
 
+/// Extract fenced `suggestion` code blocks (```` ```suggestion ```` or `~~~suggestion`)
+/// from a comment body, in the order they appear.
+pub fn extract_suggestions(body: &str) -> Vec<String> {
+    let mut suggestions = Vec::new();
+    let mut active_fence: Option<(char, usize)> = None;
+    let mut current: Vec<&str> = Vec::new();
+
+    for raw in body.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed_start = trim_up_to_three_spaces(line);
+        if let Some((fence_char, fence_len)) = active_fence {
+            if is_closing_fence(trimmed_start, fence_char, fence_len) {
+                suggestions.push(current.join("\n"));
+                current.clear();
+                active_fence = None;
+            } else {
+                current.push(line);
+            }
+        } else if let Some(fence) = parse_suggestion_fence(trimmed_start) {
+            active_fence = Some(fence);
+            current.clear();
+        }
+    }
+    suggestions
+}
+
+fn trim_up_to_three_spaces(line: &str) -> &str {
+    let mut rest = line;
+    for _ in 0..3 {
+        if let Some(stripped) = rest.strip_prefix(' ') {
+            rest = stripped;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
+fn parse_suggestion_fence(line: &str) -> Option<(char, usize)> {
+    let first = line.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = line.chars().take_while(|&c| c == first).count();
+    if count < 3 {
+        return None;
+    }
+    let info = line[count..].trim();
+    if info.eq_ignore_ascii_case("suggestion") {
+        Some((first, count))
+    } else {
+        None
+    }
+}
+
+fn is_closing_fence(line: &str, fence_char: char, min_len: usize) -> bool {
+    let count = line.chars().take_while(|&c| c == fence_char).count();
+    count >= min_len && line[count..].trim().is_empty()
+}
+
+/// Format all comments on `round` (regardless of review status) as clean Markdown
+/// ready to paste into any coding agent.
+pub fn render_comments_markdown(review: &Review, round: &Round) -> String {
+    let mut out = String::new();
+    let number = round.info.number;
+    let short_base = round.info.base.get(..7).unwrap_or(&round.info.base);
+    let _ = writeln!(out, "# Review #{} · {}\n", review.id, review.title);
+    let _ = writeln!(out, "Repository: {}", review.repo_root);
+    if let Some(branch) = &round.info.branch {
+        let _ = writeln!(out, "Branch: {branch}");
+    }
+    let _ = writeln!(out, "Base: {short_base} (round {number})");
+    if let Some(request) = &review.request {
+        let _ = writeln!(out, "Original request: {}", one_line(request));
+    }
+    let comments = ordered(round);
+    if comments.is_empty() {
+        out.push_str("\nNo comments on this round.\n");
+        return out;
+    }
+    write_comments(&mut out, round, &comments);
+    if comments
+        .iter()
+        .any(|comment| !extract_suggestions(&comment.body).is_empty())
+    {
+        out.push_str(
+            "\nNote: fenced `suggestion` blocks contain concrete replacement code for the referenced lines.\n",
+        );
+    }
+    out
+}
+
 /// Markdown an agent can follow without any other context.
 pub fn render(review: &Review, round: &Round) -> String {
     let mut out = String::new();
@@ -88,6 +180,14 @@ pub fn render(review: &Review, round: &Round) -> String {
                 number + 1
             );
             write_comments(&mut out, round, &comments);
+            if comments
+                .iter()
+                .any(|comment| !extract_suggestions(&comment.body).is_empty())
+            {
+                out.push_str(
+                    "\nNote: fenced `suggestion` blocks contain concrete replacement code for the referenced lines.\n",
+                );
+            }
             let _ = writeln!(
                 out,
                 "\nWhen every item is addressed, submit from the repository:\n\n    {}",
@@ -109,12 +209,14 @@ pub fn json(review: &Review, round: &Round) -> Value {
                     .map(|(line, text)| json!({ "line": line, "text": text }))
                     .collect::<Vec<_>>()
             });
+            let suggestions = extract_suggestions(&comment.body);
             json!({
                 "path": comment.path,
                 "line": comment.line,
                 "end_line": comment.end_line,
                 "side": comment.side,
                 "body": comment.body,
+                "suggestions": suggestions,
                 "context": context,
             })
         })
