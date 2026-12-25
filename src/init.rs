@@ -1,10 +1,12 @@
 //! `review-desk init`: set a repository up for coding agents in one step.
 //!
 //! The one command that writes outside the database, and only these files:
-//! the agent instructions in the repository's `AGENTS.md` / `CLAUDE.md`, and,
-//! when asked, Claude Code's user settings (one permission rule, and the hooks
-//! that hold a session until its review is approved). Everything else in the
-//! repository is left alone, as always.
+//! the agent instructions in the repository (`AGENTS.md`, `CLAUDE.md`,
+//! `.cursor/rules/review-desk.mdc`, `GEMINI.md`), optional opt-in MCP configs
+//! (`.mcp.json`, `~/.codex/config.toml`, `.cursor/mcp.json`, `opencode.json`,
+//! `.gemini/settings.json`), and, when asked, Claude Code's user settings (one
+//! permission rule, and the hooks that hold a session until its review is
+//! approved). Everything else in the repository is left alone, as always.
 use crate::{AGENT_GUIDE, Result, snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,6 +24,11 @@ pub const CLAUDE_RULE: &str = "Bash(review-desk:*)";
 /// `review-desk hook` argument each one runs.
 const HOOKS: [(&str, &str); 2] = [("SessionStart", "session-start"), ("Stop", "stop")];
 const IMPORT: &str = "@AGENTS.md";
+const CURSOR_RULE_FRONTMATTER: &str = "\
+---
+description: Review Desk workflow for submitting work and reading reviewer feedback
+alwaysApply: true
+---";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +79,11 @@ pub struct Setup {
     pub mcp: bool,
     #[serde(default)]
     pub remove_mcp: bool,
+    /// Agents auto-detected when `agent == Agent::Auto`. Empty when an
+    /// explicit agent was selected or when no agent markers were found
+    /// (defaulting to portable `AGENTS.md` + `CLAUDE.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detected_agents: Vec<Agent>,
 }
 
 /// Claude Code's user settings: `$CLAUDE_CONFIG_DIR/settings.json`, else
@@ -110,23 +122,222 @@ pub fn codex_config() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".codex").join("config.toml"))
 }
 
-/// Agent choice determines which instruction files setup owns.
+/// Agent choice determines which instruction and MCP files setup owns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Agent {
+    Auto,
     Claude,
     Codex,
+    Cursor,
+    Opencode,
+    Gemini,
     Both,
+    All,
 }
 
 impl Agent {
     pub fn parse(value: &str) -> Result<Self> {
         match value {
+            "auto" => Ok(Self::Auto),
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "cursor" => Ok(Self::Cursor),
+            "opencode" => Ok(Self::Opencode),
+            "gemini" => Ok(Self::Gemini),
             "both" => Ok(Self::Both),
-            _ => Err("Choose --agent claude, codex, or both".into()),
+            "all" => Ok(Self::All),
+            _ => Err(
+                "Choose --agent auto, claude, codex, cursor, opencode, gemini, both, or all".into(),
+            ),
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Cursor => "cursor",
+            Self::Opencode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Both => "both",
+            Self::All => "all",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SelectedAgents {
+    claude: bool,
+    codex: bool,
+    cursor: bool,
+    opencode: bool,
+    gemini: bool,
+}
+
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"))
+    }
+    #[cfg(not(windows))]
+    {
+        non_empty_env("HOME")
+    }
+}
+
+fn repo_marker_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Inspect the repository and user home directory for existing coding-agent
+/// markers and return every detected agent in canonical order.
+pub fn detect_agents(root: &Path) -> Vec<Agent> {
+    let home = user_home_dir();
+    let mut detected = Vec::new();
+
+    let has_claude = repo_marker_exists(&root.join("CLAUDE.md"))
+        || repo_marker_exists(&root.join(".claude"))
+        || repo_marker_exists(&root.join(".mcp.json"))
+        || match non_empty_env("CLAUDE_CONFIG_DIR") {
+            Some(dir) => dir.exists(),
+            None => home.as_ref().is_some_and(|h| h.join(".claude").exists()),
+        };
+    if has_claude {
+        detected.push(Agent::Claude);
+    }
+
+    let has_codex = repo_marker_exists(&root.join("AGENTS.md"))
+        || repo_marker_exists(&root.join(".codex"))
+        || match non_empty_env("CODEX_HOME") {
+            Some(dir) => dir.exists(),
+            None => home.as_ref().is_some_and(|h| h.join(".codex").exists()),
+        };
+    if has_codex {
+        detected.push(Agent::Codex);
+    }
+
+    let has_cursor = repo_marker_exists(&root.join(".cursor"))
+        || repo_marker_exists(&root.join(".cursorrules"))
+        || home.as_ref().is_some_and(|h| h.join(".cursor").exists());
+    if has_cursor {
+        detected.push(Agent::Cursor);
+    }
+
+    let has_opencode = repo_marker_exists(&root.join("opencode.json"))
+        || repo_marker_exists(&root.join("opencode.jsonc"))
+        || repo_marker_exists(&root.join(".opencode"))
+        || match non_empty_env("OPENCODE_CONFIG_DIR") {
+            Some(dir) => dir.exists(),
+            None => match non_empty_env("XDG_CONFIG_HOME") {
+                Some(xdg) => xdg.join("opencode").exists(),
+                None => home
+                    .as_ref()
+                    .is_some_and(|h| h.join(".config").join("opencode").exists()),
+            },
+        };
+    if has_opencode {
+        detected.push(Agent::Opencode);
+    }
+
+    let has_gemini = repo_marker_exists(&root.join("GEMINI.md"))
+        || repo_marker_exists(&root.join(".gemini"))
+        || home.as_ref().is_some_and(|h| h.join(".gemini").exists());
+    if has_gemini {
+        detected.push(Agent::Gemini);
+    }
+
+    detected
+}
+
+fn resolve_agents(root: &Path, agent: Agent) -> (SelectedAgents, Vec<Agent>) {
+    match agent {
+        Agent::Auto => {
+            let detected = detect_agents(root);
+            if detected.is_empty() {
+                (
+                    SelectedAgents {
+                        claude: true,
+                        codex: true,
+                        ..Default::default()
+                    },
+                    detected,
+                )
+            } else {
+                let mut selected = SelectedAgents::default();
+                for item in &detected {
+                    match item {
+                        Agent::Claude => selected.claude = true,
+                        Agent::Codex => selected.codex = true,
+                        Agent::Cursor => selected.cursor = true,
+                        Agent::Opencode => selected.opencode = true,
+                        Agent::Gemini => selected.gemini = true,
+                        Agent::Auto | Agent::Both | Agent::All => {}
+                    }
+                }
+                (selected, detected)
+            }
+        }
+        Agent::Claude => (
+            SelectedAgents {
+                claude: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
+        Agent::Codex => (
+            SelectedAgents {
+                codex: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
+        Agent::Cursor => (
+            SelectedAgents {
+                cursor: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
+        Agent::Opencode => (
+            SelectedAgents {
+                opencode: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
+        Agent::Gemini => (
+            SelectedAgents {
+                gemini: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
+        Agent::Both => (
+            SelectedAgents {
+                claude: true,
+                codex: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
+        Agent::All => (
+            SelectedAgents {
+                claude: true,
+                codex: true,
+                cursor: true,
+                opencode: true,
+                gemini: true,
+            },
+            Vec::new(),
+        ),
     }
 }
 
@@ -152,8 +363,9 @@ pub fn preview_with_mcp(
 ) -> Result<Setup> {
     if remove_mcp {
         let root = validate_common_inputs(path, command, database)?;
+        let (selected, detected_agents) = resolve_agents(&root, agent);
         let mut steps = Vec::new();
-        push_mcp_steps(&mut steps, &root, agent, command, database, true)?;
+        push_mcp_steps(&mut steps, &root, selected, command, database, true)?;
         return Ok(Setup {
             repo_root: root
                 .to_str()
@@ -167,6 +379,7 @@ pub fn preview_with_mcp(
             database: database.map(str::to_owned),
             mcp,
             remove_mcp,
+            detected_agents,
         });
     }
     let mut setup = preview_with_hooks(
@@ -181,7 +394,8 @@ pub fn preview_with_mcp(
     setup.remove_mcp = remove_mcp;
     if mcp {
         let root = Path::new(&setup.repo_root);
-        push_mcp_steps(&mut setup.steps, root, agent, command, database, false)?;
+        let (selected, _) = resolve_agents(root, agent);
+        push_mcp_steps(&mut setup.steps, root, selected, command, database, false)?;
     }
     Ok(setup)
 }
@@ -189,12 +403,12 @@ pub fn preview_with_mcp(
 fn push_mcp_steps(
     steps: &mut Vec<Step>,
     root: &Path,
-    agent: Agent,
+    selected: SelectedAgents,
     command: &str,
     database: Option<&str>,
     remove: bool,
 ) -> Result<()> {
-    let files = mcp_files(root, agent, command, database, remove)?;
+    let files = mcp_files(root, selected, command, database, remove)?;
     for (file, outcome) in files {
         if outcome.action == Action::Skipped {
             return Err(format!("{}: {}", file.display(), outcome.detail).into());
@@ -237,13 +451,88 @@ fn validate_common_inputs(path: &Path, command: &str, database: Option<&str>) ->
     Ok(root)
 }
 
-/// Validate a repository-local file before reading or planning writes.
-/// Symlinks must resolve to a regular file strictly inside `root`.
+/// Validate a repository-local file (including every intermediate parent
+/// directory inside `root`) before reading or planning writes. Symlinks must
+/// resolve strictly inside `root`, and leaf targets must be regular files.
 fn validate_repo_file(root: &Path, file: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    match fs::symlink_metadata(file) {
+    let rel = file
+        .strip_prefix(root)
+        .or_else(|_| file.strip_prefix(&canonical_root))
+        .map_err(|_| {
+            format!(
+                "{} links outside this project; update it manually",
+                file.display()
+            )
+        })?;
+
+    let mut components: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in rel.components() {
+        match component {
+            Component::Normal(part) => components.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "{} links outside this project; update it manually",
+                    file.display()
+                )
+                .into());
+            }
+        }
+    }
+    let Some((leaf, parents)) = components.split_last() else {
+        return Err(format!("{} is not a regular file", file.display()).into());
+    };
+
+    let mut current = canonical_root.clone();
+    let mut traversed_symlink = false;
+    for (index, part) in parents.iter().enumerate() {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = fs::canonicalize(&current).map_err(|_| {
+                    format!(
+                        "{} links outside this project or to a missing target; update it manually",
+                        file.display()
+                    )
+                })?;
+                if !target.starts_with(&canonical_root) {
+                    return Err(format!(
+                        "{} links outside this project; update it manually",
+                        file.display()
+                    )
+                    .into());
+                }
+                if !fs::metadata(&target)?.is_dir() {
+                    return Err(format!("{} is not a directory", current.display()).into());
+                }
+                current = target;
+                traversed_symlink = true;
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(format!("{} is not a directory", current.display()).into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if traversed_symlink {
+                    for remaining in &parents[index + 1..] {
+                        current.push(remaining);
+                    }
+                    current.push(leaf);
+                    return Ok(current);
+                }
+                return Ok(file.to_path_buf());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    current.push(leaf);
+    match fs::symlink_metadata(&current) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            let target = fs::canonicalize(file).map_err(|_| {
+            let target = fs::canonicalize(&current).map_err(|_| {
                 format!(
                     "{} links outside this project or to a missing target; update it manually",
                     file.display()
@@ -261,9 +550,17 @@ fn validate_repo_file(root: &Path, file: &Path) -> Result<PathBuf> {
             }
             Ok(target)
         }
-        Ok(meta) if meta.is_file() => Ok(file.to_path_buf()),
+        Ok(meta) if meta.is_file() => Ok(if traversed_symlink {
+            current
+        } else {
+            file.to_path_buf()
+        }),
         Ok(_) => Err(format!("{} is not a regular file", file.display()).into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(file.to_path_buf()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(if traversed_symlink {
+            current
+        } else {
+            file.to_path_buf()
+        }),
         Err(error) => Err(error.into()),
     }
 }
@@ -337,15 +634,17 @@ pub fn preview_with_hooks(
     database: Option<&str>,
 ) -> Result<Setup> {
     let root = validate_common_inputs(path, command, database)?;
-    if allow_claude && (agent == Agent::Codex || command != "review-desk" || database.is_some()) {
+    let (selected, detected_agents) = resolve_agents(&root, agent);
+    if allow_claude && (!selected.claude || command != "review-desk" || database.is_some()) {
         return Err(
             "--allow-claude requires Claude instructions, the review-desk command on PATH, and the default database"
                 .into(),
         );
     }
-    if require_approval && agent == Agent::Codex {
+    if require_approval && !selected.claude {
         return Err(
-            "--require-approval installs Claude Code hooks; choose --agent claude or both".into(),
+            "--require-approval installs Claude Code hooks; choose --agent claude, both, all, or a repo/environment with Claude detected"
+                .into(),
         );
     }
     if require_approval && cfg!(windows) {
@@ -355,7 +654,7 @@ pub fn preview_with_hooks(
     let guide = AGENT_GUIDE.replace("review-desk ", &format!("{shell_command} "));
     #[cfg(windows)]
     let guide = guide.replace(" \\\n", " `\n");
-    let mut files = instruction_files(&root, agent, &guide)?;
+    let mut files = instruction_files(&root, selected, &guide)?;
     if allow_claude || require_approval {
         let settings = validate_config_file(&claude_settings()?)?;
         let hooks = require_approval.then(|| approval_hooks(command, database));
@@ -401,6 +700,7 @@ pub fn preview_with_hooks(
         database: database.map(str::to_owned),
         mcp: false,
         remove_mcp: false,
+        detected_agents,
     })
 }
 
@@ -409,20 +709,59 @@ const MCP_END: &str = "# /review-desk MCP configuration";
 
 fn mcp_files(
     root: &Path,
-    agent: Agent,
+    selected: SelectedAgents,
     command: &str,
     database: Option<&str>,
     remove: bool,
 ) -> Result<Vec<(PathBuf, Outcome)>> {
     let mut files = Vec::new();
-    if matches!(agent, Agent::Claude | Agent::Both) {
+    if selected.claude {
         let path = validate_repo_file(root, &root.join(".mcp.json"))?;
-        let outcome = claude_mcp_update(&path, root, command, database, remove)?;
+        let outcome = json_mcp_servers_update(
+            &path,
+            root,
+            command,
+            database,
+            remove,
+            "Claude Code",
+            ".mcp.json",
+        )?;
         files.push((path, outcome));
     }
-    if matches!(agent, Agent::Codex | Agent::Both) {
+    if selected.codex {
         let path = validate_config_file(&codex_config()?)?;
         let outcome = codex_mcp_update(&path, root, command, database, remove)?;
+        files.push((path, outcome));
+    }
+    if selected.cursor {
+        let path = validate_repo_file(root, &root.join(".cursor").join("mcp.json"))?;
+        let outcome = json_mcp_servers_update(
+            &path,
+            root,
+            command,
+            database,
+            remove,
+            "Cursor",
+            ".cursor/mcp.json",
+        )?;
+        files.push((path, outcome));
+    }
+    if selected.opencode {
+        let path = validate_repo_file(root, &root.join("opencode.json"))?;
+        let outcome = opencode_mcp_update(&path, root, command, database, remove)?;
+        files.push((path, outcome));
+    }
+    if selected.gemini {
+        let path = validate_repo_file(root, &root.join(".gemini").join("settings.json"))?;
+        let outcome = json_mcp_servers_update(
+            &path,
+            root,
+            command,
+            database,
+            remove,
+            "Gemini CLI",
+            ".gemini/settings.json",
+        )?;
         files.push((path, outcome));
     }
     Ok(files)
@@ -445,29 +784,7 @@ fn mcp_command_args(
     (command.to_owned(), args)
 }
 
-/// Returns true only when an existing `.mcp.json` `review-desk` server entry
-/// has the exact shape produced by Review Desk (`command` + `args` starting
-/// with `"mcp"` and containing at least one `--repo-root <path>`, plus optional
-/// `--db <path>`, and no unexpected extra keys).
-fn is_review_desk_mcp_entry(entry: &Value) -> bool {
-    let Some(map) = entry.as_object() else {
-        return false;
-    };
-    if map.len() != 2 {
-        return false;
-    }
-    let Some(command) = map.get("command").and_then(Value::as_str) else {
-        return false;
-    };
-    if command.trim().is_empty() {
-        return false;
-    }
-    let Some(args) = map.get("args").and_then(Value::as_array) else {
-        return false;
-    };
-    let Some(args) = args.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
-        return false;
-    };
+fn is_review_desk_mcp_args(args: &[&str]) -> bool {
     if args.first().copied() != Some("mcp") {
         return false;
     }
@@ -494,12 +811,72 @@ fn is_review_desk_mcp_entry(entry: &Value) -> bool {
     has_repo_root
 }
 
-fn claude_mcp_update(
+/// Returns true only when an existing JSON `mcpServers.review-desk` entry
+/// has the exact shape produced by Review Desk (`command` + `args` starting
+/// with `"mcp"` and containing at least one `--repo-root <path>`, plus optional
+/// `--db <path>`, and no unexpected extra keys).
+fn is_review_desk_mcp_entry(entry: &Value) -> bool {
+    let Some(map) = entry.as_object() else {
+        return false;
+    };
+    if map.len() != 2 {
+        return false;
+    }
+    let Some(command) = map.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    if command.trim().is_empty() {
+        return false;
+    }
+    let Some(args) = map.get("args").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(args) = args.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    is_review_desk_mcp_args(&args)
+}
+
+/// Returns true only when an existing OpenCode `opencode.json` `review-desk`
+/// MCP entry has the exact shape produced by Review Desk (`type: "local"` +
+/// `command: [<program>, "mcp", "--repo-root", <path>, ...]` with no extra keys).
+fn is_review_desk_opencode_mcp_entry(entry: &Value) -> bool {
+    let Some(map) = entry.as_object() else {
+        return false;
+    };
+    if map.len() != 2 {
+        return false;
+    }
+    if map.get("type").and_then(Value::as_str) != Some("local") {
+        return false;
+    }
+    let Some(command) = map.get("command").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(parts) = command
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let Some((program, args)) = parts.split_first() else {
+        return false;
+    };
+    if program.trim().is_empty() {
+        return false;
+    }
+    is_review_desk_mcp_args(args)
+}
+
+fn json_mcp_servers_update(
     path: &Path,
     root: &Path,
     command: &str,
     database: Option<&str>,
     remove: bool,
+    agent_label: &str,
+    file_label: &str,
 ) -> Result<Outcome> {
     let original_opt = read(path)?;
     let exists = original_opt.is_some();
@@ -536,7 +913,9 @@ fn claude_mcp_update(
         if !is_review_desk_mcp_entry(existing) {
             return Ok(Outcome::new(
                 Action::Skipped,
-                "existing Claude Code review-desk MCP entry is not the Review Desk setup; left unchanged",
+                &format!(
+                    "existing {agent_label} review-desk MCP entry is not the Review Desk setup; left unchanged"
+                ),
                 None,
             ));
         }
@@ -549,7 +928,7 @@ fn claude_mcp_update(
         if object.is_empty() {
             return Ok(Outcome::new(
                 Action::Removed,
-                "remove empty .mcp.json",
+                &format!("remove empty {file_label}"),
                 None,
             ));
         }
@@ -572,14 +951,16 @@ fn claude_mcp_update(
         if existing == &expected {
             return Ok(Outcome::new(
                 Action::Unchanged,
-                "Claude Code MCP is configured",
+                &format!("{agent_label} MCP is configured"),
                 None,
             ));
         }
         if !is_review_desk_mcp_entry(existing) {
             return Ok(Outcome::new(
                 Action::Skipped,
-                "existing Claude Code review-desk MCP entry is not owned by Review Desk; update it manually",
+                &format!(
+                    "existing {agent_label} review-desk MCP entry is not owned by Review Desk; update it manually"
+                ),
                 None,
             ));
         }
@@ -595,7 +976,7 @@ fn claude_mcp_update(
     if text == original {
         return Ok(Outcome::new(
             Action::Unchanged,
-            "Claude Code MCP is configured",
+            &format!("{agent_label} MCP is configured"),
             None,
         ));
     }
@@ -605,7 +986,175 @@ fn claude_mcp_update(
         } else {
             Action::Created
         },
-        "configured Claude Code MCP",
+        &format!("configured {agent_label} MCP"),
+        Some(text),
+    ))
+}
+
+fn opencode_mcp_update(
+    path: &Path,
+    root: &Path,
+    command: &str,
+    database: Option<&str>,
+    remove: bool,
+) -> Result<Outcome> {
+    let original_opt = read(path)?;
+    let exists = original_opt.is_some();
+    let original = original_opt.unwrap_or_default();
+    if remove && original.trim().is_empty() {
+        return Ok(Outcome::new(
+            Action::Unchanged,
+            "no Review Desk MCP configuration",
+            None,
+        ));
+    }
+    let mut value = if original.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str::<Value>(&original)
+            .map_err(|error| format!("{} is not valid JSON ({error})", path.display()))?
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| format!("{} must contain a JSON object", path.display()))?;
+
+    let mcp_obj = match object.get("mcp") {
+        Some(Value::Object(map)) => Some(map),
+        Some(_) => return Err(format!("{} mcp must be a JSON object", path.display()).into()),
+        None => None,
+    };
+    let direct_existing = mcp_obj.and_then(|mcp| mcp.get("review-desk")).cloned();
+    let nested_existing = mcp_obj
+        .and_then(|mcp| mcp.get("servers"))
+        .and_then(Value::as_object)
+        .and_then(|servers| servers.get("review-desk"))
+        .cloned();
+    let has_servers_container = mcp_obj
+        .and_then(|mcp| mcp.get("servers"))
+        .is_some_and(Value::is_object);
+
+    if remove {
+        if direct_existing.is_none() && nested_existing.is_none() {
+            return Ok(Outcome::new(
+                Action::Unchanged,
+                "no Review Desk MCP configuration",
+                None,
+            ));
+        }
+        if direct_existing
+            .as_ref()
+            .is_some_and(|entry| !is_review_desk_opencode_mcp_entry(entry))
+            || nested_existing
+                .as_ref()
+                .is_some_and(|entry| !is_review_desk_opencode_mcp_entry(entry))
+        {
+            return Ok(Outcome::new(
+                Action::Skipped,
+                "existing OpenCode review-desk MCP entry is not the Review Desk setup; left unchanged",
+                None,
+            ));
+        }
+        if let Some(mcp) = object.get_mut("mcp").and_then(Value::as_object_mut) {
+            mcp.remove("review-desk");
+            if let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) {
+                servers.remove("review-desk");
+                if servers.is_empty() {
+                    mcp.remove("servers");
+                }
+            }
+            if mcp.is_empty() {
+                object.remove("mcp");
+            }
+        }
+        if object.is_empty() {
+            return Ok(Outcome::new(
+                Action::Removed,
+                "remove empty opencode.json",
+                None,
+            ));
+        }
+        let mut text = serde_json::to_string_pretty(&value)?;
+        text.push('\n');
+        return Ok(Outcome::new(
+            Action::Updated,
+            "removed Review Desk MCP configuration",
+            Some(text),
+        ));
+    }
+
+    if direct_existing.is_some() && nested_existing.is_some() {
+        return Ok(Outcome::new(
+            Action::Skipped,
+            "opencode.json defines review-desk under both mcp and mcp.servers; update it manually",
+            None,
+        ));
+    }
+
+    let root_str = root
+        .to_str()
+        .ok_or("Repository path is not UTF-8")?
+        .to_owned();
+    let (program, args) = mcp_command_args(&[root_str], command, database);
+    let mut full_command = Vec::with_capacity(args.len() + 1);
+    full_command.push(program);
+    full_command.extend(args);
+    let expected = serde_json::json!({"type": "local", "command": full_command});
+
+    let use_servers_container = has_servers_container && direct_existing.is_none();
+    let existing = if use_servers_container {
+        nested_existing.as_ref()
+    } else {
+        direct_existing.as_ref()
+    };
+    if let Some(existing) = existing {
+        if existing == &expected {
+            return Ok(Outcome::new(
+                Action::Unchanged,
+                "OpenCode MCP is configured",
+                None,
+            ));
+        }
+        if !is_review_desk_opencode_mcp_entry(existing) {
+            return Ok(Outcome::new(
+                Action::Skipped,
+                "existing OpenCode review-desk MCP entry is not owned by Review Desk; update it manually",
+                None,
+            ));
+        }
+    }
+
+    let mcp = object
+        .entry("mcp")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or("mcp must be an object")?;
+    if use_servers_container {
+        let servers = mcp
+            .entry("servers")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or("mcp.servers must be an object")?;
+        servers.insert("review-desk".to_owned(), expected);
+    } else {
+        mcp.insert("review-desk".to_owned(), expected);
+    }
+
+    let mut text = serde_json::to_string_pretty(&value)?;
+    text.push('\n');
+    if text == original {
+        return Ok(Outcome::new(
+            Action::Unchanged,
+            "OpenCode MCP is configured",
+            None,
+        ));
+    }
+    Ok(Outcome::new(
+        if exists {
+            Action::Updated
+        } else {
+            Action::Created
+        },
+        "configured OpenCode MCP",
         Some(text),
     ))
 }
@@ -1368,73 +1917,136 @@ impl Outcome {
     }
 }
 
-fn instruction_files(root: &Path, agent: Agent, guide: &str) -> Result<Vec<(PathBuf, Outcome)>> {
+fn instruction_files(
+    root: &Path,
+    selected: SelectedAgents,
+    guide: &str,
+) -> Result<Vec<(PathBuf, Outcome)>> {
     let claude = root.join("CLAUDE.md");
     let agents = root.join("AGENTS.md");
-    if agent == Agent::Codex {
-        let agents = validate_repo_file(root, &agents)?;
-        let agents_text = read(&agents)?;
-        return Ok(vec![(agents, instruction(agents_text.as_deref(), guide))]);
-    }
-    if agent == Agent::Claude {
-        let claude = validate_repo_file(root, &claude)?;
-        let claude_text = read(&claude)?;
-        return Ok(vec![(claude, instruction(claude_text.as_deref(), guide))]);
-    }
-    let claude = validate_repo_file(root, &claude)?;
-    let agents = validate_repo_file(root, &agents)?;
-    let claude_text = read(&claude)?;
-    let agents_text = read(&agents)?;
+    let wants_agents_md = selected.codex || selected.opencode;
     let mut out = Vec::new();
-    match (claude_text, agents_text) {
-        (None, None) => {
-            // AGENTS.md is read by most coding agents; Claude Code reads
-            // CLAUDE.md, which imports it.
-            out.push((
-                agents,
-                Outcome::new(Action::Created, "agent instructions", Some(block(guide))),
-            ));
-            out.push((
-                claude,
-                Outcome::new(
-                    Action::Created,
-                    "imports AGENTS.md for Claude Code",
-                    Some(format!("{IMPORT}\n")),
-                ),
-            ));
+    let mut configured_agents_path: Option<PathBuf> = None;
+
+    match (selected.claude, wants_agents_md) {
+        (false, true) => {
+            let agents = validate_repo_file(root, &agents)?;
+            let agents_text = read(&agents)?;
+            configured_agents_path = Some(agents.clone());
+            out.push((agents, instruction(agents_text.as_deref(), guide)));
         }
-        (Some(text), None) => {
-            out.push((claude, with_instructions(&text, guide)));
-            out.push((agents, instruction(None, guide)));
+        (true, false) => {
+            let claude = validate_repo_file(root, &claude)?;
+            let claude_text = read(&claude)?;
+            out.push((claude, instruction(claude_text.as_deref(), guide)));
         }
-        (None, Some(text)) => {
-            out.push((agents, with_instructions(&text, guide)));
-            out.push((
-                claude,
-                Outcome::new(
-                    Action::Created,
-                    "imports AGENTS.md for Claude Code",
-                    Some(format!("{IMPORT}\n")),
-                ),
-            ));
-        }
-        (Some(claude_text), Some(agents_text)) => {
-            let same_file = fs::canonicalize(&claude)? == fs::canonicalize(&agents)?;
-            let imports = claude_text.lines().any(|line| line.trim() == IMPORT);
-            out.push((agents, with_instructions(&agents_text, guide)));
-            if imports || same_file {
-                let detail = if same_file {
-                    "same file as AGENTS.md"
-                } else {
-                    "imports AGENTS.md"
-                };
-                out.push((claude, Outcome::new(Action::Unchanged, detail, None)));
-            } else {
-                out.push((claude, with_instructions(&claude_text, guide)));
+        (true, true) => {
+            let claude = validate_repo_file(root, &claude)?;
+            let agents = validate_repo_file(root, &agents)?;
+            let claude_text = read(&claude)?;
+            let agents_text = read(&agents)?;
+            configured_agents_path = Some(agents.clone());
+            match (claude_text, agents_text) {
+                (None, None) => {
+                    // AGENTS.md is read by most coding agents; Claude Code reads
+                    // CLAUDE.md, which imports it.
+                    out.push((
+                        agents,
+                        Outcome::new(Action::Created, "agent instructions", Some(block(guide))),
+                    ));
+                    out.push((
+                        claude,
+                        Outcome::new(
+                            Action::Created,
+                            "imports AGENTS.md for Claude Code",
+                            Some(format!("{IMPORT}\n")),
+                        ),
+                    ));
+                }
+                (Some(text), None) => {
+                    out.push((claude, with_instructions(&text, guide)));
+                    out.push((agents, instruction(None, guide)));
+                }
+                (None, Some(text)) => {
+                    out.push((agents, with_instructions(&text, guide)));
+                    out.push((
+                        claude,
+                        Outcome::new(
+                            Action::Created,
+                            "imports AGENTS.md for Claude Code",
+                            Some(format!("{IMPORT}\n")),
+                        ),
+                    ));
+                }
+                (Some(claude_text), Some(agents_text)) => {
+                    let same_file = fs::canonicalize(&claude)? == fs::canonicalize(&agents)?;
+                    let imports = claude_text.lines().any(|line| line.trim() == IMPORT);
+                    out.push((agents, with_instructions(&agents_text, guide)));
+                    if imports || same_file {
+                        let detail = if same_file {
+                            "same file as AGENTS.md"
+                        } else {
+                            "imports AGENTS.md"
+                        };
+                        out.push((claude, Outcome::new(Action::Unchanged, detail, None)));
+                    } else {
+                        out.push((claude, with_instructions(&claude_text, guide)));
+                    }
+                }
             }
         }
+        (false, false) => {}
     }
+
+    if selected.cursor {
+        let cursor_rule = validate_repo_file(
+            root,
+            &root.join(".cursor").join("rules").join("review-desk.mdc"),
+        )?;
+        let cursor_text = read(&cursor_rule)?;
+        out.push((
+            cursor_rule,
+            cursor_rule_outcome(cursor_text.as_deref(), guide),
+        ));
+    }
+
+    if selected.gemini {
+        let gemini = validate_repo_file(root, &root.join("GEMINI.md"))?;
+        let gemini_text = read(&gemini)?;
+        let outcome = match (gemini_text.as_deref(), configured_agents_path.as_ref()) {
+            (Some(text), Some(agents_path)) => {
+                let same_file = fs::canonicalize(&gemini).ok()
+                    == fs::canonicalize(agents_path).ok()
+                    && fs::canonicalize(&gemini).is_ok();
+                let imports = text.lines().any(|line| line.trim() == IMPORT);
+                if imports || same_file {
+                    let detail = if same_file {
+                        "same file as AGENTS.md"
+                    } else {
+                        "imports AGENTS.md"
+                    };
+                    Outcome::new(Action::Unchanged, detail, None)
+                } else {
+                    with_instructions(text, guide)
+                }
+            }
+            (text, _) => instruction(text, guide),
+        };
+        out.push((gemini, outcome));
+    }
+
     Ok(out)
+}
+
+fn cursor_rule_outcome(text: Option<&str>, guide: &str) -> Outcome {
+    match text {
+        Some(text) => with_instructions(text, guide),
+        None => Outcome::new(
+            Action::Created,
+            "Cursor project rule",
+            Some(format!("{CURSOR_RULE_FRONTMATTER}\n{}", block(guide))),
+        ),
+    }
 }
 
 fn instruction(text: Option<&str>, guide: &str) -> Outcome {
@@ -1758,6 +2370,28 @@ mod tests {
         assert!(!is_review_desk_mcp_entry(&json!({
             "command": "review-desk",
             "args": ["mcp", "--repo-root", "/repo", "--timeout-ms", "60000"]
+        })));
+
+        assert!(is_review_desk_opencode_mcp_entry(&json!({
+            "type": "local",
+            "command": ["review-desk", "mcp", "--repo-root", "/repo"]
+        })));
+        assert!(is_review_desk_opencode_mcp_entry(&json!({
+            "type": "local",
+            "command": ["/usr/local/bin/review-desk", "mcp", "--repo-root", "/repo", "--db", "/tmp/reviews.db"]
+        })));
+        assert!(!is_review_desk_opencode_mcp_entry(&json!({
+            "type": "remote",
+            "command": ["review-desk", "mcp", "--repo-root", "/repo"]
+        })));
+        assert!(!is_review_desk_opencode_mcp_entry(&json!({
+            "type": "local",
+            "command": ["review-desk", "mcp", "--repo-root", "/repo"],
+            "environment": {"CUSTOM": "1"}
+        })));
+        assert!(!is_review_desk_opencode_mcp_entry(&json!({
+            "type": "local",
+            "command": ["user-owned"]
         })));
     }
 
