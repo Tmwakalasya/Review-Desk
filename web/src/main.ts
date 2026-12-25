@@ -410,7 +410,7 @@ function applyTheme(): void {
   }
   const btn = byId<HTMLButtonElement>("theme-toggle");
   if (btn) {
-    btn.title = state.theme === "dark" ? "Switch to Studio Light theme" : "Switch to Midnight Dark theme";
+    btn.title = state.theme === "dark" ? "Switch to Warm Stone Light theme" : "Switch to Obsidian Dark theme";
     btn.setAttribute("aria-label", btn.title);
     btn.textContent = state.theme === "dark" ? "☀" : "☾";
   }
@@ -453,7 +453,7 @@ function syncRailTabs(): void {
 
   const tabs: Array<[HTMLButtonElement | null, RailTab, string, number | undefined]> = [
     [filesTab, "files", "Files", state.round ? visibleFiles().length : undefined],
-    [inboxTab, "inbox", "Inbox", state.reviews.filter(r => r.status === "needs_review").length || undefined],
+    [inboxTab, "inbox", "Sessions", state.reviews.filter(r => r.status === "needs_review").length || undefined],
     [briefTab, "brief", "Brief", (state.round?.attention?.length ?? 0) + (state.round?.evidence?.length ?? 0) || undefined],
   ];
   for (const [btn, tab, label, badge] of tabs) {
@@ -681,6 +681,7 @@ async function exportReviewJson(): Promise<void> {
 
 function renderTopbar(): void {
   const reviewSlot = byId<HTMLElement>("topbar-review");
+  const interdiffSlot = byId<HTMLElement>("topbar-interdiff");
   const verdictSlot = byId<HTMLElement>("topbar-verdict");
   const copyBtn = byId<HTMLButtonElement>("copy-feedback");
   if (!reviewSlot || !verdictSlot) return;
@@ -688,6 +689,7 @@ function renderTopbar(): void {
   const review = state.review;
   const round = state.round;
   clear(reviewSlot);
+  clear(interdiffSlot);
   clear(verdictSlot);
 
   if (!review || !round || state.page === "welcome" || state.page === "setup") {
@@ -699,18 +701,15 @@ function renderTopbar(): void {
     return;
   }
 
+  const dot = withText("span", `status-dot ${review.status}`, "");
+  dot.title = statusLabel(review.status);
   const title = withText("span", "topbar-title", review.title);
   title.title = review.title;
-  reviewSlot.append(
-    title,
-    withText("span", `pill ${review.status}`, statusLabel(review.status)),
-  );
 
   const repoName = review.repoRoot.split(/[\\/]/).at(-1) ?? review.repoRoot;
-  const branchText = round.info.branch ? `${repoName} · ${round.info.branch}` : repoName;
-  reviewSlot.append(withText("span", "meta-pill", branchText));
+  const branchText = round.info.branch ? `${repoName} / ${round.info.branch}` : repoName;
 
-  const roundSelect = el("select", "round-select-pill");
+  const roundSelect = el("select", "round-select-quiet");
   roundSelect.setAttribute("aria-label", "Active review round");
   for (const info of review.rounds) {
     const option = withText("option", "", `Round ${info.number}`);
@@ -721,26 +720,46 @@ function renderTopbar(): void {
   roundSelect.onchange = () => {
     void loadRound(review.id, Number(roundSelect.value), false);
   };
-  reviewSlot.append(roundSelect);
 
-  if (state.interdiff) {
-    const interdiffBtn = withText(
+  reviewSlot.append(
+    dot,
+    title,
+    withText("span", "topbar-breadcrumb", branchText),
+    roundSelect,
+  );
+
+  if (state.interdiff && interdiffSlot) {
+    const sw = el("div", "inline-switch");
+    const interBtn = withText(
       "button",
-      `interdiff-pill${state.onlySince ? " active" : ""}`,
-      state.onlySince ? `Changes since R${state.interdiff.earlier}` : `Full diff (R${round.info.number})`,
+      `inline-switch-btn${state.onlySince ? " active" : ""}`,
+      `Since R${state.interdiff.earlier}`,
     );
-    interdiffBtn.type = "button";
-    interdiffBtn.title = "Toggle incremental interdiff (i)";
-    interdiffBtn.onclick = () => {
-      toggleInterdiff();
+    interBtn.type = "button";
+    interBtn.title = "Show only changes since previous round (i)";
+    interBtn.onclick = () => {
+      if (!state.onlySince) toggleInterdiff();
     };
-    reviewSlot.append(interdiffBtn);
+    const fullBtn = withText(
+      "button",
+      `inline-switch-btn${!state.onlySince ? " active" : ""}`,
+      "Full",
+    );
+    fullBtn.type = "button";
+    fullBtn.title = "Show full diff for this round (i)";
+    fullBtn.onclick = () => {
+      if (state.onlySince) toggleInterdiff();
+    };
+    sw.append(interBtn, fullBtn);
+    interdiffSlot.append(sw);
   }
 
   if (copyBtn) {
     copyBtn.hidden = false;
+    clear(copyBtn);
+    copyBtn.append(text("Copy feedback"));
     const count = round.comments.length;
-    copyBtn.textContent = count > 0 ? `Copy feedback (${count})` : "Copy feedback";
+    if (count > 0) copyBtn.append(withText("span", "count-chip", String(count)));
   }
 
   const requestBtn = withText("button", "request-button", "Request changes");
@@ -753,8 +772,9 @@ function renderTopbar(): void {
     void submitVerdict("changes_requested");
   };
 
-  const approveBtn = withText("button", "approve-button", "Approve");
+  const approveBtn = el("button", "approve-button");
   approveBtn.type = "button";
+  approveBtn.append(withText("span", "approve-check", "✓"), text("Approve"));
   approveBtn.disabled = writing || !canDecide() || state.onlySince;
   approveBtn.title = state.onlySince
     ? "Switch to Full diff before approving the entire round"
@@ -1488,7 +1508,7 @@ function renderDetails(): void {
     withText("span", "progress-count", `${viewedCount}/${totalFiles} files viewed`),
   );
   const track = el("div", "progress-track");
-  const fill = el("div", "progress-fill");
+  const fill = el("div", `progress-fill${pct === 100 ? " complete" : ""}`);
   if (fill.style) fill.style.width = `${pct}%`;
   track.append(fill);
   progressCard.append(progressHeader, track);
@@ -1583,6 +1603,43 @@ function renderDetails(): void {
     );
   }
   briefPanel.append(header);
+
+  if (review.rounds.length > 0) {
+    const timelineBlock = el("div");
+    timelineBlock.append(withText("h2", "section-heading", "Session timeline"));
+    const timeline = el("div", "session-timeline");
+    for (const info of review.rounds) {
+      const isCurrent = info.number === round.info.number;
+      const step = el("button", `timeline-step${isCurrent ? " active" : ""}`);
+      step.type = "button";
+      step.onclick = () => {
+        if (!isCurrent) void loadRound(review.id, info.number, false);
+      };
+      const node = el("span", "timeline-node");
+      const dotCls = info.verdict ? `timeline-dot ${info.verdict}` : "timeline-dot";
+      node.append(withText("span", dotCls, ""));
+      const body = el("span", "timeline-body");
+      const verdictText = info.verdict === "approved"
+        ? "Approved"
+        : info.verdict === "changes_requested"
+          ? "Changes requested"
+          : isCurrent
+            ? "Active round"
+            : "Pending";
+      const metaParts = [
+        ...(typeof info.fileCount === "number" ? [`${info.fileCount} file${info.fileCount === 1 ? "" : "s"}`] : []),
+        ...(info.base ? [`base ${info.base.slice(0, 7)}`] : []),
+      ];
+      body.append(
+        withText("span", "timeline-title", `Round ${info.number} · ${verdictText}`),
+        ...(metaParts.length ? [withText("span", "timeline-meta", metaParts.join(" · "))] : []),
+      );
+      step.append(node, body);
+      timeline.append(step);
+    }
+    timelineBlock.append(timeline);
+    briefPanel.append(timelineBlock);
+  }
 
   if (review.request) {
     const block = el("div");
@@ -2525,7 +2582,7 @@ function buildPaletteEntries(): PaletteEntry[] {
   }
   for (const review of state.reviews) {
     entries.push({
-      kind: "Review",
+      kind: "Session",
       label: review.title,
       meta: statusLabel(review.status),
       run: () => {
@@ -2538,7 +2595,7 @@ function buildPaletteEntries(): PaletteEntry[] {
   entries.push(
     {
       kind: "Action",
-      label: state.theme === "dark" ? "Switch to Studio Light theme" : "Switch to Midnight Dark theme",
+      label: state.theme === "dark" ? "Switch to Warm Stone Light theme" : "Switch to Obsidian Dark theme",
       meta: "Theme",
       run: () => {
         state.modal = "none";
