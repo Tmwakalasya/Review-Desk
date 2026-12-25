@@ -112,16 +112,17 @@ private struct ReviewHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("#\(review.id)")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(Theme.mono(12, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
                 StatusPill(status: review.status)
                 Spacer()
                 Text("opened \(ago(review.createdAt))")
-                    .font(.system(size: 11))
+                    .font(Theme.mono(10.5).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
             }
             Text(review.title)
-                .font(.system(size: 18, weight: .semibold))
+                .font(Theme.ui(18, weight: .semibold))
+                .tracking(-0.2)
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -149,7 +150,7 @@ private struct FlowFacts: View {
             HStack(spacing: 12) { labels }
             VStack(alignment: .leading, spacing: 4) { labels }
         }
-        .font(.system(size: 11.5))
+        .font(Theme.ui(11.5))
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
     }
@@ -181,7 +182,7 @@ private struct RequestSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Eyebrow(text: "Request")
                     Text(request)
-                        .font(.system(size: 13))
+                        .font(Theme.ui(13))
                         .foregroundStyle(Theme.ink)
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -201,7 +202,7 @@ private struct RequestSection: View {
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(Theme.tertiary)
                             Text(item)
-                                .font(.system(size: 12.5))
+                                .font(Theme.ui(12.5))
                                 .foregroundStyle(Theme.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -242,14 +243,14 @@ private struct RoundSection: View {
             }
             if let summary = round.info.summary {
                 Text(summary)
-                    .font(.system(size: 12.5))
+                    .font(Theme.ui(12.5))
                     .foregroundStyle(Theme.secondary)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             } else {
                 Text("The agent left no summary for this round.")
-                    .font(.system(size: 12.5))
+                    .font(Theme.ui(12.5))
                     .foregroundStyle(Theme.tertiary)
             }
             if let verdict = round.info.verdict, let at = round.info.verdictAt {
@@ -531,7 +532,7 @@ private struct FolderRow: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondary)
                 Text(folder.name)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(Theme.mono(11.5, weight: .medium))
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -545,11 +546,11 @@ private struct FolderRow: View {
                 if folder.commentCount > 0 && folder.isCollapsed {
                     Label("\(folder.commentCount)", systemImage: "text.bubble.fill")
                         .labelStyle(FactLabelStyle())
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .font(Theme.mono(10.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(Theme.accent)
                 }
                 Text("\(folder.fileCount)")
-                    .font(.system(size: 10.5).monospacedDigit())
+                    .font(Theme.mono(10.5).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
             }
             .padding(.leading, 6 + CGFloat(folder.depth) * 12)
@@ -586,7 +587,7 @@ private struct FileRow: View {
             }
             if depth > 0 {
                 Text(displayName)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(Theme.mono(11.5, weight: .medium))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -695,10 +696,10 @@ private struct DecisionBar: View {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(Theme.ui(12.5, weight: .medium))
                         .foregroundStyle(Theme.ink)
                     Text(detail)
-                        .font(.system(size: 11.5))
+                        .font(Theme.ui(11.5))
                         .foregroundStyle(Theme.secondary)
                 }
                 .lineLimit(1)

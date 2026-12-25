@@ -177,6 +177,14 @@ final class CraftElevationTests: XCTestCase {
         XCTAssertFalse(empty.isDiffOmitted)
         XCTAssertFalse(renameOnly.isDiffOmitted)
     }
+
+    func testBundledGeistFontsRegisterOffline() {
+        let count = DeskFonts.registerIfNeeded()
+        XCTAssertEqual(count, DeskFonts.bundledFontNames.count)
+        for name in DeskFonts.bundledFontNames {
+            XCTAssertTrue(DeskFonts.isAvailable(name), "Expected bundled font \(name) to be registered")
+        }
+    }
 }
 
 @MainActor

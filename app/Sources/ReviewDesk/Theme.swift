@@ -1,5 +1,64 @@
 import AppKit
+import CoreText
 import SwiftUI
+
+/// Registers the bundled SIL OFL-1.1 Geist and Geist Mono typefaces at app startup
+/// so every surface uses authentic Factory-inspired typography offline, falling back
+/// cleanly to system fonts if resources are unavailable in a test harness.
+enum DeskFonts {
+    static let bundledFontNames = [
+        "Geist-Regular",
+        "Geist-Medium",
+        "Geist-SemiBold",
+        "Geist-Bold",
+        "GeistMono-Regular",
+        "GeistMono-Medium",
+        "GeistMono-SemiBold",
+        "GeistMono-Bold",
+    ]
+
+    private static let lock = NSLock()
+    private static var didRegister = false
+    private static var registeredNames: Set<String> = []
+
+    @discardableResult
+    static func registerIfNeeded() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        if didRegister { return registeredNames.count }
+        didRegister = true
+        guard let bundle = resourceBundle() else { return 0 }
+        for name in bundledFontNames {
+            guard let url = bundle.url(forResource: name, withExtension: "ttf", subdirectory: "Resources/Fonts") else {
+                continue
+            }
+            var error: Unmanaged<CFError>?
+            let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+            if ok || NSFont(name: name, size: 12) != nil {
+                registeredNames.insert(name)
+            }
+        }
+        return registeredNames.count
+    }
+
+    static func isAvailable(_ postScriptName: String) -> Bool {
+        _ = registerIfNeeded()
+        lock.lock()
+        let known = registeredNames.contains(postScriptName)
+        lock.unlock()
+        return known || NSFont(name: postScriptName, size: 12) != nil
+    }
+
+    private static func resourceBundle() -> Bundle? {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            guard let url = Bundle.main.url(forResource: "ReviewDesk_ReviewDesk", withExtension: "bundle") else {
+                return nil
+            }
+            return Bundle(url: url)
+        }
+        return Bundle.module
+    }
+}
 
 extension NSColor {
     convenience init(hex: UInt32) {
@@ -50,8 +109,42 @@ enum Theme {
     static let removedInline = Color(light: 0xF5BEB6, dark: 0x572624)
     static let hunkRow = Color(light: 0xF4F1EF, dark: 0x171513)
 
-    static let code = Font.system(size: 12, design: .monospaced)
-    static let codeSmall = Font.system(size: 11, design: .monospaced)
+    static func ui(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        let name = geistName(for: weight)
+        if DeskFonts.isAvailable(name) {
+            return .custom(name, size: size)
+        }
+        return .system(size: size, weight: weight)
+    }
+
+    static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        let name = geistMonoName(for: weight)
+        if DeskFonts.isAvailable(name) {
+            return .custom(name, size: size)
+        }
+        return .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    static var code: Font { mono(12) }
+    static var codeSmall: Font { mono(11) }
+
+    private static func geistName(for weight: Font.Weight) -> String {
+        switch weight {
+        case .bold, .heavy, .black: return "Geist-Bold"
+        case .semibold: return "Geist-SemiBold"
+        case .medium: return "Geist-Medium"
+        default: return "Geist-Regular"
+        }
+    }
+
+    private static func geistMonoName(for weight: Font.Weight) -> String {
+        switch weight {
+        case .bold, .heavy, .black: return "GeistMono-Bold"
+        case .semibold: return "GeistMono-SemiBold"
+        case .medium: return "GeistMono-Medium"
+        default: return "GeistMono-Regular"
+        }
+    }
 }
 
 /// Tight monospaced uppercase section label.
@@ -62,12 +155,12 @@ struct Eyebrow: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(text.uppercased())
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .font(Theme.mono(10, weight: .semibold))
                 .tracking(0.8)
                 .foregroundStyle(Theme.tertiary)
             if let trailing {
                 Text(trailing)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
+                    .font(Theme.mono(10, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
             }
         }
@@ -112,7 +205,7 @@ struct StatusPill: View {
             Text(status.label.uppercased())
                 .tracking(0.4)
         }
-        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+        .font(Theme.mono(10, weight: .semibold))
         .foregroundStyle(status.strong)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -157,7 +250,7 @@ struct ChangeBadge: View {
 
     var body: some View {
         Text(change.letter)
-            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            .font(Theme.mono(9.5, weight: .bold))
             .foregroundStyle(change.colors.0)
             .frame(width: 17, height: 17)
             .background(RoundedRectangle(cornerRadius: 4).fill(change.colors.1))
@@ -176,7 +269,7 @@ struct LineStats: View {
             Text("+\(added)").foregroundStyle(added == 0 ? Theme.tertiary : Theme.green)
             Text("−\(removed)").foregroundStyle(removed == 0 ? Theme.tertiary : Theme.red)
         }
-        .font(.system(size: 11, weight: .medium, design: .monospaced))
+        .font(Theme.mono(11, weight: .medium).monospacedDigit())
     }
 }
 
@@ -189,10 +282,9 @@ struct PathLabel: View {
         let slash = path.lastIndex(of: "/")
         let directory = slash.map { String(path[...$0]) } ?? ""
         let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
-        let directoryText = Text(directory).foregroundColor(Theme.tertiary)
-        let nameText = Text(name).foregroundColor(Theme.ink).fontWeight(.medium)
+        let directoryText = Text(directory).foregroundColor(Theme.tertiary).font(Theme.mono(size))
+        let nameText = Text(name).foregroundColor(Theme.ink).font(Theme.mono(size, weight: .medium))
         Text("\(directoryText)\(nameText)")
-            .font(.system(size: size, design: .monospaced))
             .lineLimit(1)
             .truncationMode(.head)
     }
@@ -213,7 +305,7 @@ struct DeskButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 12, weight: kind == .primary ? .semibold : .medium))
+                .font(Theme.ui(12, weight: kind == .primary ? .semibold : .medium))
                 .foregroundStyle(foreground)
                 .padding(.horizontal, kind == .quiet ? 8 : 11)
                 .padding(.vertical, 5.5)

@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var cleanup: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        DeskFonts.registerIfNeeded()
         let options = LaunchOptions.current
         Core.databasePath = options.database
         if options.snapshot != nil {
@@ -88,6 +89,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct ReviewDeskApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    init() {
+        DeskFonts.registerIfNeeded()
+    }
     @State private var model = AppModel()
     @State private var appearance = AppearanceSettings(defaults: LaunchOptions.current.database == nil
         ? .standard : UserDefaults(suiteName: "io.github.tmwakalasya.ReviewDesk.preview")!)

@@ -1013,7 +1013,7 @@ struct CommentCard: View {
                     Text("You").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink)
                     if let round {
                         Text("ROUND \(round)")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .font(Theme.mono(9.5, weight: .semibold))
                             .tracking(0.4)
                             .foregroundStyle(Theme.amber)
                             .padding(.horizontal, 6)
@@ -1021,9 +1021,9 @@ struct CommentCard: View {
                             .background(RoundedRectangle(cornerRadius: 4).fill(Theme.amberSoft))
                     }
                     if let place {
-                        Text(place).font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                        Text(place).font(Theme.mono(11)).foregroundStyle(Theme.secondary)
                     }
-                    Text(ago(comment.createdAt)).font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+                    Text(ago(comment.createdAt)).font(Theme.mono(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
                     Spacer()
                     if canDelete {
                         Button {
@@ -1041,7 +1041,7 @@ struct CommentCard: View {
                     switch segment {
                     case .text(let prose):
                         Text(prose)
-                            .font(.system(size: 13))
+                            .font(Theme.ui(13))
                             .foregroundStyle(Theme.ink)
                             .lineSpacing(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1085,7 +1085,7 @@ private struct SuggestionDiffCard: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(Theme.green)
                 Text("Suggested change")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(Theme.mono(10.5, weight: .semibold))
                     .foregroundStyle(Theme.secondary)
                 Spacer()
                 Button {
@@ -1188,14 +1188,14 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: text)
-                    .font(.system(size: 13))
+                    .font(Theme.ui(13))
                     .scrollContentBackground(.hidden)
                     .focused($focused)
                     .frame(minHeight: 64, maxHeight: 180)
                     .fixedSize(horizontal: false, vertical: true)
                 if text.wrappedValue.isEmpty {
                     Text("What should the agent change?")
-                        .font(.system(size: 13))
+                        .font(Theme.ui(13))
                         .foregroundStyle(Theme.tertiary)
                         .padding(.leading, 5)
                         .allowsHitTesting(false)

@@ -221,12 +221,6 @@ struct InterdiffFile: Codable, Hashable, Identifiable {
     let backToBase: Bool
 
     var id: String { path }
-
-    /// True when the diff could not be rendered as text because one or both
-    /// required sides were omitted (oversized > 512 KiB, binary, symlink, submodule, etc.).
-    var isDiffOmitted: Bool {
-        patch == nil && ((change != .added && before == nil) || (change != .deleted && after == nil))
-    }
 }
 
 enum InterdiffBaselineReason: String, Codable, Hashable {
