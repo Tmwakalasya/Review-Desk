@@ -29,6 +29,10 @@ For migration failures or a damaged database, follow [database recovery](recover
 Verify a disposable copy before choosing a recovered database. Never attach a
 database or backup to a public issue.
 
-Support cannot confirm behavior not covered by the v0.8.0 source or release
-metadata. In particular, automatic update checks and crash-report submission
-by the shipped binary are **UNVERIFIED**.
+For platform-specific preview prerequisites and known gaps, see
+[docs/windows.md](windows.md), [docs/linux.md](linux.md), and the
+[v0.9.0 release notes](releases/v0.9.0.md).
+
+Support cannot confirm behavior not covered by the v0.9.0 source (or signed
+v0.8.0 macOS release) and release metadata. In particular, automatic update
+checks and crash-report submission by shipped binaries are **UNVERIFIED**.

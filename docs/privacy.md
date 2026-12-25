@@ -1,8 +1,9 @@
 # Privacy and local data
 
-This page describes the Review Desk v0.8.0 implementation and release metadata.
-Review Desk is local-first: reviews are stored in a local SQLite database and
-the review loop does not require an account or Review Desk server.
+This page describes the Review Desk v0.9.0 implementation on `main` (and the
+signed v0.8.0 macOS release) and release metadata. Review Desk is local-first:
+reviews are stored in a local SQLite database and the review loop does not
+require an account or Review Desk server.
 
 ## What is stored locally
 
@@ -12,7 +13,9 @@ On macOS, the default database is exactly:
 ~/Library/Application Support/Review Desk/reviews.db
 ```
 
-The CLI and Mac app share that file. `REVIEW_DESK_DB` overrides the default with
+On Windows, the default database is `%LOCALAPPDATA%\Review Desk\reviews.db`, and
+on Linux it is `~/.local/share/review-desk/reviews.db`. The CLI and desktop apps
+share that file. `REVIEW_DESK_DB` overrides the default with
 another database path, and `review-desk db` prints the path currently selected.
 The database contains review metadata, comments, patches, and the captured text
 for submitted changes; it can therefore contain source code.
@@ -33,7 +36,7 @@ The export includes review metadata, every round, captured file text and
 patches, comments, and evidence. It is sensitive and is created without
 overwriting an existing file. Without `--output`, JSON is written to stdout.
 
-Deletion of stored review data is intentionally not exposed through the agent-reachable CLI or MCP server. In the Mac and Windows desktop apps, a human reviewer can permanently delete an individual review through the confirmed **Delete Review…** action (which cascades rounds, captured files, comments, and evidence in SQLite); for full database removal, use the host operating system with the backup/WAL caveats below.
+Deletion of stored review data is intentionally not exposed through the agent-reachable CLI or MCP server. In the macOS, Windows, and Linux desktop apps, a human reviewer can permanently delete an individual review through the confirmed **Delete Review…** action (which cascades rounds, captured files, comments, and evidence in SQLite); for full database removal, use the host operating system with the backup/WAL caveats below.
 
 This is logical database deletion, not a forensic secure-erase guarantee.
 SQLite upgrade backups (`reviews.db.v*.backup`), WAL/journal sidecars,
@@ -66,9 +69,12 @@ The OS-managed on-disk location of those preferences is **UNVERIFIED** here.
 
 ## Uninstall and deletion
 
-The v0.8.0 macOS release is a zip containing an app and CLI; the repository has
-no dedicated uninstaller. Moving `Review Desk.app` to the Trash removes the app
-bundle only. It does not remove the default database, a database selected with
+The signed v0.8.0 macOS release is a zip (or Homebrew cask) containing an app
+and CLI; the repository has no dedicated macOS uninstaller. Moving
+`Review Desk.app` to the Trash (or uninstalling via Homebrew) removes the app
+bundle only. On Windows and Linux, uninstalling the v0.9.0 unsigned preview
+installer/package removes the installed binaries only. Uninstalling on any
+platform does not remove the default database, a database selected with
 `REVIEW_DESK_DB`, reports, a CLI copied to `~/.local/bin`, repository instruction
 files, or Claude Code settings. Whether macOS removes notification permission
 records when the app is removed is **UNVERIFIED**.
@@ -113,9 +119,11 @@ Use `review-desk metrics status` to inspect the setting and count,
 Metrics are automatically pruned after 90 days. Disabling does not delete
 existing metrics; use the explicit delete command for that.
 
-The inspected v0.8.0 source contains no Review Desk network client, automatic
-upload path, or update-check implementation. The shipped binary's behavior is
-**UNVERIFIED** beyond that source review for:
+The inspected v0.9.0 source (and signed v0.8.0 macOS release source) contains
+no Review Desk network client, automatic upload path, or update-check
+implementation. In `v0.9.0`, `review-desk evidence import-github` reads only a
+local JSON file fetched externally by the user and makes no network requests.
+The shipped binaries' behavior is **UNVERIFIED** beyond that source review for:
 
 - automatic update checks;
 - crash-report submission by macOS or another host component; and

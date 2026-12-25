@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://tmwakalasya.github.io/Review-Desk/#stage-panel-demo"><strong>Try the browser demo</strong></a> ·
   <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">Download for Mac (v0.8.0)</a> ·
+  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0">Windows &amp; Linux previews (v0.9.0)</a> ·
   <a href="#install">Get started</a>
 </p>
 
@@ -35,13 +36,15 @@ The desktop apps, CLI, and MCP server share a local SQLite database. No account 
 
 ## Install
 
-macOS 15+ on Apple silicon is signed and notarized. Windows 10/11 x64 and
-Ubuntu 24.04 x64 have unsigned preview installers attached to each published
-release; the [Windows guide](docs/windows.md) and [Linux guide](docs/linux.md)
+macOS 15+ on Apple silicon is signed and notarized (currently published in
+[v0.8.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)).
+Windows 10/11 x64 and Ubuntu 24.04 x64 have unsigned preview installers attached
+to [v0.9.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0);
+the [Windows guide](docs/windows.md) and [Linux guide](docs/linux.md)
 cover prerequisites, source builds, and current acceptance status.
 
 For macOS, the [v0.8.0 Mac release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
-requires **Apple silicon and macOS 15 or later**:
+(`review-desk-0.8.0-macos-arm64.zip`) requires **Apple silicon and macOS 15 or later**:
 
 1. Unzip the download, move **Review Desk.app** to **Applications**, and open it.
 2. Choose **Try a sample review**. Find the pagination bug, request a fix, and
@@ -52,16 +55,20 @@ requires **Apple silicon and macOS 15 or later**:
    the agent a small task. Its first submission appears in your inbox.
 
 Prefer Homebrew? The [tap](https://github.com/Tmwakalasya/homebrew-tap) installs
-the app and puts the CLI on your PATH.
+the signed `v0.8.0` Mac app and puts the CLI on your PATH. To run `v0.9.0` on
+macOS before the next signed Mac archive is attached, [build from source](#contributing-and-checks).
 
 ```sh
 brew install --cask tmwakalasya/tap/review-desk
 ```
 
-The Windows and Linux desktop apps are unsigned previews built with Tauri 2.
-They share the Rust core, local database, and bundled `review-desk` CLI with the
-macOS app; graphical acceptance on those platforms is still being validated.
-You can also [build from source](#contributing-and-checks).
+The Windows (`Review.Desk_0.9.0_x64-setup.exe`) and Linux
+(`Review.Desk_0.9.0_amd64.deb`) desktop apps on
+[v0.9.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0) are
+unsigned previews built with Tauri 2. They share the Rust core, local database,
+and bundled `review-desk` CLI with the macOS app; graphical acceptance on those
+platforms is still being validated. You can also
+[build from source](#contributing-and-checks).
 
 ## The Mac app
 
@@ -74,14 +81,16 @@ You can also [build from source](#contributing-and-checks).
 | Finish the review | **Approve** accepts the snapshot you reviewed. You decide when to commit and push. |
 
 > [!IMPORTANT]
-> **If your agent submits twice while you’re away**, v0.8.0 opens the comparison
-> between the two most recent rounds. A change made in round 2 will be missing
-> from that view if round 3 leaves it untouched. Turn off **Only changes since
-> round N** to see the full diff before approving.
-
-On unreleased `dev`, the Mac app disables **Approve** while the round comparison
-is showing. Switch to the full diff before approving. This guard does not verify
-that every line was read and does not apply to CLI approval.
+> **Check the full diff before approving.** On `v0.9.0` (`main`), both the Mac
+> app and the Windows/Linux desktop frontend disable **Approve** while the
+> round-to-round comparison is active — turn off **Only changes since round N**
+> to inspect the full submission before approving. This guard does not verify
+> that every line was read and does not apply to CLI approval.
+>
+> In the signed `v0.8.0` Mac download, **Approve** remains enabled while the
+> round comparison is showing; if your agent submitted multiple rounds while
+> you were away, turn off **Only changes since round N** first so earlier-round
+> changes are not hidden.
 
 <details>
 <summary>Keyboard shortcuts and diff controls</summary>
@@ -190,6 +199,23 @@ Review Desk does not run project tests. Agent-reported checks are labeled
 
 </details>
 
+### Offline GitHub Actions evidence and approval checks
+
+Added in `v0.9.0` (on `main`), two local reviewer commands connect GitHub
+Actions run metadata and commit-exact approvals to your local `reviews.db`
+without adding a network client:
+
+- `review-desk evidence import-github` imports a workflow run JSON you fetch
+  externally (for example with `gh api`) and binds it to the round’s exact
+  40-character commit SHA and `snapshot_digest` (stored with `verified = false`
+  and marked stale after a resubmission).
+- `review-desk check-approval` checks whether the latest round is explicitly
+  approved for a given commit SHA (and optionally `--require-green-ci`), with
+  deterministic exit codes (`0` pass, `2` mismatch/stale, `3` unapproved/closed).
+
+See [GitHub Actions evidence & approval gates](docs/github-gates.md) and the
+[v0.9.0 release notes](docs/releases/v0.9.0.md) for usage and rules.
+
 ## The loop
 
 <details>
@@ -286,7 +312,7 @@ Update the app and CLI together because older versions cannot open the upgraded 
 Migration backups persist; deleting a review does not erase backups, JSON exports,
 or HTML reports. See [database recovery](docs/recovery.md) before restoring a copy.
 
-[Privacy and local data](docs/privacy.md) · [Security](SECURITY.md) · [Support](docs/support.md)
+[Privacy and local data](docs/privacy.md) · [Threat model](docs/threat-model.md) · [Security](SECURITY.md) · [Support](docs/support.md) · [v0.9.0 release notes](docs/releases/v0.9.0.md)
 
 ## Contributing and checks
 
