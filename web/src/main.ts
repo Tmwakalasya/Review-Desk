@@ -15,6 +15,7 @@ import {
   mergeSyntaxAndIntraline,
   parseCommentBody,
   parsePatch,
+  parseReviewIdFromLocation,
   sideCellTarget,
   sideCellTooltip,
   toSideBySide,
@@ -633,6 +634,7 @@ async function copyFeedbackPrompt(): Promise<void> {
     reviewTitle: review.title,
     repoRoot: review.repoRoot,
     branch: round.info.branch,
+    base: round.info.base,
     roundNumber: round.info.number,
     request: review.request,
     files: round.files,
@@ -2924,6 +2926,7 @@ function selectAdjacentFile(delta: number): void {
 async function bootstrap(): Promise<void> {
   applyTheme();
   syncRailTabs();
+  let initialReviewId = typeof window !== "undefined" ? parseReviewIdFromLocation(window.location) : undefined;
   if (!window.__TAURI__?.core && typeof fetch === "function") {
     try {
       const ctx = await invoke<UiContext>("ui_context");
@@ -2936,13 +2939,16 @@ async function bootstrap(): Promise<void> {
         state.defaultBase = ctx.defaultBase;
         state.captureBase = ctx.defaultBase;
       }
-      if (ctx.initialReviewId) {
-        state.selectedId = ctx.initialReviewId;
-        state.railTab = "files";
+      if (initialReviewId === undefined && ctx.initialReviewId) {
+        initialReviewId = ctx.initialReviewId;
       }
     } catch {
       // Browser context lookup is best-effort.
     }
+  }
+  if (initialReviewId !== undefined) {
+    state.selectedId = initialReviewId;
+    state.railTab = "files";
   }
   await refresh();
 }

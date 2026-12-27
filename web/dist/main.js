@@ -1,4 +1,4 @@
-import { buildExpandedDiff, buildFileTree, camelize, computeIntralineDiff, countPatchLines, extendDraftRange, extractSourceLines, formatCommentRange, formatFeedbackPrompt, isCommentableDiffRow, isGeneratedOrLockfile, matchesSideComment, matchesUnifiedComment, mergeSyntaxAndIntraline, parseCommentBody, parsePatch, sideCellTarget, sideCellTooltip, toSideBySide, tokenizeSyntax, unifiedRowTarget, unifiedRowTooltip, } from "./transform.js";
+import { buildExpandedDiff, buildFileTree, camelize, computeIntralineDiff, countPatchLines, extendDraftRange, extractSourceLines, formatCommentRange, formatFeedbackPrompt, isCommentableDiffRow, isGeneratedOrLockfile, matchesSideComment, matchesUnifiedComment, mergeSyntaxAndIntraline, parseCommentBody, parsePatch, parseReviewIdFromLocation, sideCellTarget, sideCellTooltip, toSideBySide, tokenizeSyntax, unifiedRowTarget, unifiedRowTooltip, } from "./transform.js";
 let browserToken;
 function setBrowserToken(token) {
     browserToken = token;
@@ -420,6 +420,7 @@ async function copyFeedbackPrompt() {
         reviewTitle: review.title,
         repoRoot: review.repoRoot,
         branch: round.info.branch,
+        base: round.info.base,
         roundNumber: round.info.number,
         request: review.request,
         files: round.files,
@@ -2519,6 +2520,7 @@ function selectAdjacentFile(delta) {
 async function bootstrap() {
     applyTheme();
     syncRailTabs();
+    let initialReviewId = typeof window !== "undefined" ? parseReviewIdFromLocation(window.location) : undefined;
     if (!window.__TAURI__?.core && typeof fetch === "function") {
         try {
             const ctx = await invoke("ui_context");
@@ -2531,14 +2533,17 @@ async function bootstrap() {
                 state.defaultBase = ctx.defaultBase;
                 state.captureBase = ctx.defaultBase;
             }
-            if (ctx.initialReviewId) {
-                state.selectedId = ctx.initialReviewId;
-                state.railTab = "files";
+            if (initialReviewId === undefined && ctx.initialReviewId) {
+                initialReviewId = ctx.initialReviewId;
             }
         }
         catch {
             // Browser context lookup is best-effort.
         }
+    }
+    if (initialReviewId !== undefined) {
+        state.selectedId = initialReviewId;
+        state.railTab = "files";
     }
     await refresh();
 }

@@ -569,13 +569,23 @@ fn route_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         if let Some(token) = req.query.get("token")
             && constant_time_eq(token, &state.token)
         {
+            let target_review = req
+                .query
+                .get("review")
+                .and_then(|raw| raw.parse::<i64>().ok())
+                .filter(|&id| id > 0)
+                .or(state.initial_review_id);
+            let location = match target_review {
+                Some(id) => format!("/#review={id}"),
+                None => "/".to_owned(),
+            };
             return HttpResponse::text(
                 303,
                 "See Other",
                 "text/plain; charset=utf-8",
                 "Authenticated",
             )
-            .with_header("Location", "/")
+            .with_header("Location", location)
             .with_header(
                 "Set-Cookie",
                 format!(
@@ -588,7 +598,7 @@ fn route_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             401,
             "Unauthorized",
             "text/html; charset=utf-8",
-            "<!doctype html><title>Review Desk — Unauthorized</title><body style='font-family:system-ui;padding:40px;background:#111116;color:#eee'><h1>Unauthorized</h1><p>Open the authenticated URL printed by <code>review-desk ui</code>.</p></body>",
+            "<!doctype html><title>Review Desk — Unauthorized</title><body style='font-family:system-ui;padding:40px;background:#111116;color:#eee'><h1>Unauthorized</h1><p>Open the authenticated URL printed by <code>review-desk review</code> or <code>review-desk ui</code>.</p></body>",
         );
     }
 
@@ -605,7 +615,7 @@ fn route_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             401,
             "Unauthorized",
             "text/html; charset=utf-8",
-            "<!doctype html><title>Review Desk — Unauthorized</title><body style='font-family:system-ui;padding:40px;background:#111116;color:#eee'><h1>Unauthorized</h1><p>Open the authenticated URL printed by <code>review-desk ui</code>.</p></body>",
+            "<!doctype html><title>Review Desk — Unauthorized</title><body style='font-family:system-ui;padding:40px;background:#111116;color:#eee'><h1>Unauthorized</h1><p>Open the authenticated URL printed by <code>review-desk review</code> or <code>review-desk ui</code>.</p></body>",
         );
     }
 

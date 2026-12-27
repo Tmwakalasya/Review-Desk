@@ -6,6 +6,7 @@ pub mod git;
 pub mod github_actions;
 pub mod hook;
 pub mod init;
+pub mod instant;
 pub mod interdiff;
 pub mod mcp;
 pub mod metrics;

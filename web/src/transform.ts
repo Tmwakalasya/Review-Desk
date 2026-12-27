@@ -97,6 +97,7 @@ export interface FeedbackPromptInput {
   reviewTitle: string;
   repoRoot: string;
   branch?: string;
+  base?: string;
   roundNumber: number;
   request?: string;
   files: Array<{ path: string; before?: string | null; after?: string | null }>;
@@ -970,6 +971,34 @@ export function extractSourceLines(
 }
 
 /**
+ * Parse a positive initial review ID from URL hash (`#review=12`) or query
+ * (`?review=12`). Returns `undefined` when absent or invalid.
+ */
+export function parseReviewIdFromLocation(
+  location?: { hash?: string | null; search?: string | null } | null,
+): number | undefined {
+  if (!location) return undefined;
+  const parsePositive = (raw: string | null | undefined): number | undefined => {
+    if (!raw || !/^\d+$/.test(raw)) return undefined;
+    const id = Number(raw);
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  };
+  const hash = (location.hash ?? "").replace(/^#/, "");
+  if (hash) {
+    const hashParams = new URLSearchParams(hash);
+    const fromHash = parsePositive(hashParams.get("review"));
+    if (fromHash !== undefined) return fromHash;
+  }
+  const search = (location.search ?? "").replace(/^\?/, "");
+  if (search) {
+    const searchParams = new URLSearchParams(search);
+    const fromSearch = parsePositive(searchParams.get("review"));
+    if (fromSearch !== undefined) return fromSearch;
+  }
+  return undefined;
+}
+
+/**
  * Format review feedback as crisp, agent-ready Markdown so a reviewer can
  * 1-click copy and paste into Claude Code, Cursor, Codex, ChatGPT, or Windsurf.
  */
@@ -984,6 +1013,9 @@ export function formatFeedbackPrompt(input: FeedbackPromptInput): string {
     const lineA = a.line ?? 0;
     const lineB = b.line ?? 0;
     if (lineA !== lineB) return lineA - lineB;
+    const endA = a.endLine ?? 0;
+    const endB = b.endLine ?? 0;
+    if (endA !== endB) return endA - endB;
     return (a.id ?? 0) - (b.id ?? 0);
   });
 
@@ -993,6 +1025,7 @@ export function formatFeedbackPrompt(input: FeedbackPromptInput): string {
     `Repository: ${input.repoRoot}`,
     ...(input.branch ? [`Branch: ${input.branch}`] : []),
     `Round: ${input.roundNumber}`,
+    ...(input.base ? [`Base: ${input.base.slice(0, 7)}`] : []),
   ];
   out.push(meta.join(" · "));
   if (input.request) {
@@ -1031,8 +1064,8 @@ export function formatFeedbackPrompt(input: FeedbackPromptInput): string {
       const file = input.files.find(f => f.path === comment.path);
       const source = comment.side === "old" ? file?.before : file?.after;
       if (source != null) {
-        const lines = source.replace(/\r\n/g, "\n").split("\n");
-        if (source.endsWith("\n")) lines.pop();
+        const lines = source.length === 0 ? [] : source.replace(/\r\n/g, "\n").split("\n");
+        if (lines.length > 0 && source.endsWith("\n")) lines.pop();
         const startLine = Math.min(comment.line, comment.endLine ?? comment.line);
         const endLine = Math.max(comment.line, comment.endLine ?? comment.line);
         const ctxStart = Math.max(1, startLine - 2);
@@ -1044,10 +1077,16 @@ export function formatFeedbackPrompt(input: FeedbackPromptInput): string {
             const marker = ln >= startLine && ln <= endLine ? ">" : " ";
             excerptLines.push(`${marker} ${String(ln).padStart(width, " ")} | ${lines[ln - 1]}`);
           }
+          const body = excerptLines.join("\n");
+          let longest = 0;
+          for (const run of body.match(/~+/g) ?? []) {
+            if (run.length > longest) longest = run.length;
+          }
+          const fence = "~".repeat(Math.max(longest, 2) + 1);
           out.push("");
-          out.push("~~~");
+          out.push(fence);
           out.push(...excerptLines);
-          out.push("~~~");
+          out.push(fence);
         }
       }
     }
@@ -1055,6 +1094,19 @@ export function formatFeedbackPrompt(input: FeedbackPromptInput): string {
     out.push("");
     out.push(comment.body.trim());
   }
+
+  if (ordered.some(comment => parseCommentBody(comment.body).some(part => part.kind === "suggestion"))) {
+    out.push("");
+    out.push(
+      "Note: fenced `suggestion` blocks contain concrete replacement code for the referenced lines.",
+    );
+  }
+
+  out.push("");
+  out.push("---");
+  out.push(
+    "Please address each item above carefully and keep unrelated code unchanged.",
+  );
 
   return out.join("\n") + "\n";
 }

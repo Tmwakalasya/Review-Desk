@@ -266,8 +266,8 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
             title,
             review_id,
         } => {
-            let root = crate::snapshot::repository_root(Path::new(&path))?;
             if let Some(id) = review_id {
+                let root = crate::instant::resolve_repo_root(Path::new(&path))?;
                 let review = store.review(id)?;
                 let resolved_base = match base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     Some(rev) => crate::snapshot::resolve_base(&root, Some(rev))?,
@@ -287,43 +287,22 @@ fn dispatch(db: &Path, request: &str) -> Result<Value> {
                     None,
                     &captured,
                 )?;
-                json!({ "id": id, "round": round, "files": captured.files.len() })
+                json!({ "id": id, "round": round, "files": captured.files.len(), "action": "updated" })
             } else {
-                let base_arg = base.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                let resolved_base = crate::snapshot::resolve_base(&root, base_arg)?;
-                let captured = crate::snapshot::capture(&root, &resolved_base)?;
-                if captured.files.is_empty() {
-                    let short = resolved_base.get(..7).unwrap_or(&resolved_base);
-                    return Err(format!(
-                        "Nothing to review: the working tree matches {short}. Pass a base commit or branch (such as main) to review committed changes."
-                    )
-                    .into());
-                }
-                let repo_name = root
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("repository");
-                let computed_title = title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| match &captured.branch {
-                        Some(branch) => format!("Local review · {branch}"),
-                        None => format!("Local review · {repo_name}"),
-                    });
-                let id = store.create_review(
-                    &crate::store::NewReview {
-                        title: &computed_title,
-                        request: None,
-                        look_for: &[],
-                        agent: Some("local"),
-                        summary: Some("Captured directly from the local working tree."),
-                        session: None,
+                let result = crate::instant::capture_or_reuse(
+                    &mut store,
+                    &crate::instant::Options {
+                        path: Path::new(&path),
+                        base: base.as_deref(),
+                        title: title.as_deref(),
                     },
-                    &captured,
                 )?;
-                json!({ "id": id, "round": 1, "files": captured.files.len() })
+                json!({
+                    "id": result.id,
+                    "round": result.round,
+                    "files": result.files,
+                    "action": result.action.as_str(),
+                })
             }
         }
         Request::Guide
