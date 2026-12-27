@@ -12,27 +12,26 @@
   }
 
   function applyColorScheme(value) {
-    const resolved = value === 'dark' ? 'dark' : 'light';
+    const resolved = value === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = resolved;
     if (colorSchemeMeta) {
       colorSchemeMeta.content = resolved;
     }
     if (themeColorMeta) {
-      themeColorMeta.content = resolved === 'dark' ? '#08090a' : '#ffffff';
+      themeColorMeta.content = resolved === 'light' ? '#fdfcfb' : '#060505';
     }
   }
 
-  // Light (crisp white + light purple) default with Linear-grade Midnight dark toggle
+  // Warm Obsidian dark default with instant Warm Stone light toggle
+  applyColorScheme(storedScheme() || document.documentElement.dataset.theme || colorSchemeMeta?.content || 'dark');
+
   document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
     button.addEventListener('click', () => {
-      const rendered = colorSchemeMeta?.content === 'dark' ? 'dark' : 'light';
+      const rendered = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
       const target = rendered === 'dark' ? 'light' : 'dark';
 
       try {
-        if (target === 'light') {
-          localStorage.removeItem('rd-theme');
-        } else {
-          localStorage.setItem('rd-theme', 'dark');
-        }
+        localStorage.setItem('rd-theme', target);
       } catch {}
       applyColorScheme(target);
     });
@@ -41,7 +40,7 @@
   // Sync theme override across tabs
   window.addEventListener('storage', (event) => {
     if (event.key === 'rd-theme') {
-      applyColorScheme(storedScheme());
+      applyColorScheme(storedScheme() || 'dark');
     }
   });
 
@@ -57,6 +56,25 @@
     );
     observer.observe(sentinel);
   }
+
+  // Hero quick-copy command button
+  document.querySelectorAll('[data-copy-inline]').forEach((button) => {
+    let timer = null;
+    button.addEventListener('click', async () => {
+      const value = button.dataset.copyInline || '';
+      if (!value) return;
+      try {
+        await navigator.clipboard.writeText(value);
+        button.textContent = 'Copied';
+      } catch {
+        button.textContent = 'Copy';
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        button.textContent = 'Copy';
+      }, 1600);
+    });
+  });
 
   // OS-aware primary download CTAs: macOS stays on signed v0.8.0 (v0.9.0 has no Mac zip);
   // Windows and Linux point to their v0.9.0 unsigned preview installers.
@@ -108,35 +126,10 @@
     }
   });
 
-  // Loop video pause/play control + reduced-motion respect (WCAG 2.2.2)
+  // Respect reduced motion
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  document.querySelectorAll('[data-video-toggle]').forEach((button) => {
-    const video = document.getElementById(button.dataset.videoToggle);
-    if (!video) return;
 
-    function syncVideoButton() {
-      button.textContent = video.paused ? 'Play' : 'Pause';
-    }
-
-    if (reducedMotion.matches) {
-      video.removeAttribute('autoplay');
-      video.pause();
-    }
-    syncVideoButton();
-
-    button.addEventListener('click', () => {
-      if (video.paused) {
-        video.play().catch(() => {});
-      } else {
-        video.pause();
-      }
-    });
-
-    video.addEventListener('play', syncVideoButton);
-    video.addEventListener('pause', syncVideoButton);
-  });
-
-  // Hero stage pill switcher (Interactive Demo vs Mac App screenshots)
+  // Hero stage pill switcher (Interactive Demo vs Live UI screenshots)
   const heroStage = document.querySelector('[data-hero-stage]');
   if (heroStage) {
     const stageTabs = Array.from(heroStage.querySelectorAll('[data-stage-tab]'));
@@ -160,7 +153,7 @@
       if (stageTitle) {
         stageTitle.textContent =
           nextTab.dataset.stageTab === 'app'
-            ? 'Review Desk — Native macOS App'
+            ? 'Review Desk — review-desk ui (Local Browser & Desktop)'
             : 'Review Desk — Paginate a list';
       }
 
@@ -186,7 +179,7 @@
     });
   }
 
-  // Interactive 2-Round Interdiff Live Playground
+  // Interactive 2-Round Interdiff Live Playground (with intraline word-diff highlight in Round 2!)
   const demoRoot = document.querySelector('[data-demo-root]');
   if (demoRoot) {
     const DEFAULT_COMMENT = 'Page 1 should start at item 0 — use (page - 1) * pageSize.';
@@ -246,6 +239,23 @@
       },
     ];
 
+    // Intraline word-diff tokens for Round 2 interdiff (`page` -> `(page - 1)`)
+    const INTERDIFF_OLD_LINE_2_TOKENS = [
+      [null, '  '],
+      ['tok-kw', 'const'],
+      [null, ' start = '],
+      ['intraline-del', 'page'],
+      [null, ' * pageSize;'],
+    ];
+
+    const INTERDIFF_NEW_LINE_2_TOKENS = [
+      [null, '  '],
+      ['tok-kw', 'const'],
+      [null, ' start = '],
+      ['intraline-add', '(page - 1)'],
+      [null, ' * pageSize;'],
+    ];
+
     const FIXED_LINE_2_TOKENS = [
       [null, '  '],
       ['tok-kw', 'const'],
@@ -293,7 +303,6 @@
     function announce(message) {
       if (!els.live) return;
       els.live.textContent = '';
-      // Force assistive tech re-announcement on repeated messages
       requestAnimationFrame(() => {
         els.live.textContent = message;
       });
@@ -590,7 +599,6 @@
 
       // Round 2 or Approved
       if (state.interdiffOnly) {
-        // Context line 1
         els.diffHost.appendChild(
           createDiffRow({
             num: 1,
@@ -602,36 +610,34 @@
           })
         );
 
-        // Visitor's Round 1 comment anchored directly above the 1-line fix
         if (state.comment) {
           els.diffHost.appendChild(createCommentCard(state.comment, 'round2'));
         }
 
-        // Removed buggy line from Round 1
+        // Removed line from Round 1 with intraline word highlight on `page`
         els.diffHost.appendChild(
           createDiffRow({
             num: 2,
             sign: '−',
             kind: 'del',
-            tokens: ROUND1_LINES[1].tokens,
+            tokens: INTERDIFF_OLD_LINE_2_TOKENS,
             clickable: false,
             showBugCue: false,
           })
         );
 
-        // Replacement line in Round 2
+        // Replacement line in Round 2 with intraline word highlight on `(page - 1)`
         els.diffHost.appendChild(
           createDiffRow({
             num: 2,
             sign: '+',
             kind: 'add',
-            tokens: FIXED_LINE_2_TOKENS,
+            tokens: INTERDIFF_NEW_LINE_2_TOKENS,
             clickable: false,
             showBugCue: false,
           })
         );
 
-        // Context line 3
         els.diffHost.appendChild(
           createDiffRow({
             num: 3,
@@ -662,7 +668,6 @@
         collapsedBar.append(noteText, showFullBtn);
         els.diffHost.appendChild(collapsedBar);
       } else {
-        // Full Round 2 diff so visitor can compare against Interdiff
         ROUND2_FULL_LINES.forEach((line) => {
           els.diffHost.appendChild(
             createDiffRow({
@@ -685,7 +690,6 @@
     function render() {
       demoRoot.dataset.demoStep = state.step;
 
-      // Active breadcrumb step (1..4)
       let currentCrumb = 1;
       if (state.step === 'round1' && state.comment) currentCrumb = 2;
       else if (state.step === 'waiting') currentCrumb = 2;
@@ -704,7 +708,6 @@
         );
       });
 
-      // Sidebar state
       if (els.inboxCount) {
         els.inboxCount.textContent = state.step === 'round1' || state.step === 'round2' ? '1' : '0';
       }
@@ -721,7 +724,6 @@
           state.step === 'round2' || state.step === 'approved' ? 'Round 2' : 'Round 1';
       }
 
-      // Status pill
       if (els.statusPill && els.statusText) {
         els.statusPill.className = 'demo-status-pill';
         if (state.step === 'waiting') {
@@ -736,7 +738,6 @@
         }
       }
 
-      // Round badge & diffstat
       if (els.roundBadge) {
         els.roundBadge.textContent =
           state.step === 'round2' || state.step === 'approved' ? 'Round 2' : 'Round 1';
@@ -748,27 +749,23 @@
         setDiffstat(6, 0);
       }
 
-      // Quick comment pill
       if (els.quickCommentBtn) {
         els.quickCommentBtn.hidden =
           state.step !== 'round1' || Boolean(state.comment) || state.composerLine === 2;
       }
 
-      // Request changes button
       if (els.requestChangesBtn) {
         const canRequest = state.step === 'round1' && Boolean(state.comment);
         els.requestChangesBtn.disabled = !canRequest;
         els.requestChangesBtn.classList.toggle('is-cta', canRequest);
       }
 
-      // Approve button
       if (els.approveBtn) {
         const canApprove = state.step === 'round2';
         els.approveBtn.disabled = !canApprove;
         els.approveBtn.classList.toggle('is-cta', canApprove);
       }
 
-      // Interdiff switch
       const showInterdiff = state.step === 'round2' || state.step === 'approved';
       if (els.interdiffWrap) {
         els.interdiffWrap.hidden = !showInterdiff;
@@ -777,7 +774,6 @@
         els.interdiffToggle.setAttribute('aria-checked', String(state.interdiffOnly));
       }
 
-      // Contextual guidance hint
       if (els.hint) {
         if (state.step === 'round1') {
           els.hint.textContent = state.comment
@@ -787,14 +783,13 @@
           els.hint.textContent = 'Agent is reading your feedback and submitting Round 2...';
         } else if (state.step === 'round2') {
           els.hint.textContent = state.interdiffOnly
-            ? 'Round 2 interdiff: only the 1-line fix since round 1, anchored under your comment.'
+            ? 'Round 2 interdiff: intraline highlight on page → (page - 1), anchored under your comment.'
             : 'Full Round 2 diff: toggle Only changes since round 1 to isolate the fix.';
         } else {
           els.hint.textContent = 'Round 2 approved and locked to snapshot digest 8f3a9c12e4b1.';
         }
       }
 
-      // Toast & Approved banner visibility
       if (els.toast) {
         els.toast.hidden = state.step !== 'waiting';
       }
@@ -827,7 +822,7 @@
       state.interdiffOnly = true;
       render();
       announce(
-        'Round 2 ready. Showing only changes since round 1 with your comment anchored above the fix.'
+        'Round 2 ready. Showing only changes since round 1 with intraline word highlight and your comment anchored above the fix.'
       );
       els.approveBtn?.focus();
     }
@@ -912,7 +907,6 @@
       );
     });
 
-    // Keyboard shortcuts when focus is inside the interactive playground
     demoRoot.addEventListener('keydown', (event) => {
       if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) {
         return;
@@ -938,7 +932,6 @@
       }
     });
 
-    // Hydrate initial Round 1 interactive handlers cleanly
     render();
   }
 
@@ -1000,7 +993,6 @@
       });
     });
 
-    // Reveal matching tab when browser find-in-page hits a hidden="until-found" panel
     panels.forEach((panel, index) => {
       panel.addEventListener('beforematch', () => {
         if (tabs[index]) selectTab(tabs[index]);
@@ -1014,7 +1006,6 @@
         const source = activePanel?.querySelector('[data-copy-source]');
         if (!source) return;
 
-        // Strip leading "$ " prompt markers so shell commands paste cleanly
         const rawText = source.innerText.trim().replace(/^\$\s+/gm, '');
 
         try {
