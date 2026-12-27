@@ -42,8 +42,8 @@ function controller(bridge, options = {}) {
     },
   };
   const windowObj = options.browserMode
-    ? { confirm }
-    : { __TAURI__: { core: { invoke: bridge } }, confirm };
+    ? { confirm, location: options.location }
+    : { __TAURI__: { core: { invoke: bridge } }, confirm, location: options.location };
   const context = vm.createContext({
     ...transforms,
     document: { ...document, documentElement: new Element("html") },
@@ -64,7 +64,7 @@ function controller(bridge, options = {}) {
     .replace(/^void bootstrap\(\);$/m, "");
   vm.runInContext(
     source +
-      "\nglobalThis.api = {state, expandedGeneratedFiles, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate, toggleTheme, copyFeedbackPrompt, insertSuggestionIntoDraft, captureLocalFolder, openPalette, invoke, setBrowserToken};",
+      "\nglobalThis.api = {state, expandedGeneratedFiles, bootstrap, loadReview, loadRound, refresh, targetComment, submitComment, submitVerdict, closeReview, deleteReview, deleteComment, toggleViewed, renderList, renderDetails, renderDiff, renderSetup, previewSetup, applySetup, startTutorial, advanceTutorial, exitTutorial, visibleFiles, activate, toggleTheme, copyFeedbackPrompt, insertSuggestionIntoDraft, captureLocalFolder, openPalette, invoke, setBrowserToken};",
     context,
   );
   return { ...context.api, nodes, Element, documentListeners, storage, getCopied: () => copiedText };
@@ -867,4 +867,79 @@ test("command palette and single-key shortcuts navigate files, views, and modals
   assert.equal(c.state.modal, "palette");
   c.documentListeners.keydown({ key: "Escape", target: {}, preventDefault() {} });
   assert.equal(c.state.modal, "none");
+});
+
+test("bootstrap auto-selects initialReviewId from ui_context and prioritizes URL #review hash", async () => {
+  const makeFetch = (initialReviewId) => async (url, init) => {
+    const body = JSON.parse(init?.body ?? "{}");
+    if (url === "/api/ui_context") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: { mode: "browser", default_repo: "/repo/demo", initial_review_id: initialReviewId } }),
+      };
+    }
+    if (url === "/api/list_reviews") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: [
+            { id: 1, title: "First", repo_root: "/repo/demo", status: "needs_review", rounds: 1, files: 1 },
+            { id: 2, title: "Second", repo_root: "/repo/demo", status: "needs_review", rounds: 1, files: 1 },
+          ],
+        }),
+      };
+    }
+    if (url === "/api/load_review") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: {
+            id: body.id,
+            title: body.id === 2 ? "Second" : "First",
+            repo_root: "/repo/demo",
+            status: "needs_review",
+            look_for: [],
+            rounds: [{ id: 1, number: 1, base: "abc1234", submitted_at: 1, file_count: 1 }],
+          },
+        }),
+      };
+    }
+    if (url === "/api/load_round") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: {
+            info: { id: 1, number: 1, base: "abc1234", submitted_at: 1, file_count: 1 },
+            files: [{ path: `file-${body.id}.ts`, change: "modified", patch: "@@ -1 +1 @@\n-a\n+b\n", viewed: false }],
+            comments: [],
+          },
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: `unexpected ${url}` }) };
+  };
+
+  // Auto-select from ui_context.initial_review_id lands directly on review #2's diff.
+  const fromCtx = controller(null, { browserMode: true, fetch: makeFetch(2) });
+  await fromCtx.bootstrap();
+  assert.equal(fromCtx.state.selectedId, 2);
+  assert.equal(fromCtx.state.railTab, "files");
+  assert.equal(fromCtx.state.selectedFile, "file-2.ts");
+  assert.equal(fromCtx.state.review.title, "Second");
+
+  // URL hash #review=1 overrides server initial_review_id=2 cleanly.
+  const fromHash = controller(null, {
+    browserMode: true,
+    fetch: makeFetch(2),
+    location: { hash: "#review=1", search: "" },
+  });
+  await fromHash.bootstrap();
+  assert.equal(fromHash.state.selectedId, 1);
+  assert.equal(fromHash.state.railTab, "files");
+  assert.equal(fromHash.state.selectedFile, "file-1.ts");
+  assert.equal(fromHash.state.review.title, "First");
 });

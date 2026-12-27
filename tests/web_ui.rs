@@ -344,3 +344,50 @@ fn local_server_supports_instant_folder_capture_review_flow_and_tutorial() {
 
     server.shutdown();
 }
+
+#[test]
+fn local_server_redirects_auth_to_initial_review_hash_and_query_override() {
+    let repo = Repository::new_named("web-initial-select");
+    let db = repo.0.join(".reviews.db");
+    let mut server = RunningServer::start(Config {
+        db,
+        port: 0,
+        default_repo: Some(repo.0.clone()),
+        default_base: None,
+        initial_review_id: Some(7),
+    })
+    .expect("start server");
+
+    let port = server.port();
+    let auth_default = send_http(
+        port,
+        "GET",
+        &format!("/auth?token={}", server.token()),
+        &[],
+        "",
+    );
+    assert_eq!(auth_default.status, 303);
+    assert_eq!(auth_default.header("location"), Some("/#review=7"));
+
+    let auth_override = send_http(
+        port,
+        "GET",
+        &format!("/auth?token={}&review=42", server.token()),
+        &[],
+        "",
+    );
+    assert_eq!(auth_override.status, 303);
+    assert_eq!(auth_override.header("location"), Some("/#review=42"));
+
+    let ctx = send_http(
+        port,
+        "POST",
+        "/api/ui_context",
+        &[("X-Review-Desk-Token", server.token())],
+        "{}",
+    );
+    assert_eq!(ctx.status, 200);
+    assert_eq!(ctx.json()["ok"]["initial_review_id"], json!(7));
+
+    server.shutdown();
+}

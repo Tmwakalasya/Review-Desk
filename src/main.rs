@@ -2,7 +2,7 @@ use review_desk::store::{
     NewComment, NewReview, Review, Side, Status, Store, Verdict, default_path, now,
 };
 use review_desk::{
-    AGENT_GUIDE, Result, feedback, git, hook, interdiff, mcp, report, snapshot, web_server,
+    AGENT_GUIDE, Result, feedback, git, hook, instant, interdiff, mcp, report, snapshot, web_server,
 };
 use std::env;
 use std::io::Write;
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 Review Desk: review the work coding agents hand you, and send feedback back.
+
+Quick start: run `review-desk review` in any Git repo to review your changes in the browser immediately.
 
 For agents
   submit --title TEXT [--request TEXT] [--look-for TEXT]... [--summary TEXT]
@@ -25,6 +27,10 @@ For agents
   guide                        How an agent should use Review Desk
 
 For reviewers
+  review [PATH] [--base REV] [--title TEXT] [--port N] [--no-open] [--db PATH]
+                               Capture local changes and open them in the browser (alias: open)
+  prompt ID [--round N] [--copy]
+                               Export comments as an agent-ready Markdown prompt (--copy for clipboard)
   ui [--port N] [--no-open] [--repo PATH] [--base REV] [--db PATH]
                                Open the local browser UI on 127.0.0.1
   list [--all]                 Open reviews (--all includes approved and closed)
@@ -163,6 +169,12 @@ fn run() -> Result<u8> {
                 &[],
             )?)?,
             "feedback" => return feedback(&Args::parse(rest, &["--wait"], &["--json"])?),
+            "review" | "open" => run_review(&Args::parse(
+                rest,
+                &["--base", "--title", "--port", "--db"],
+                &["--no-open"],
+            )?)?,
+            "prompt" => run_prompt(&Args::parse(rest, &["--round", "--db"], &["--copy"])?)?,
             "ui" => run_ui(&Args::parse(
                 rest,
                 &["--port", "--repo", "--base", "--db"],
@@ -602,6 +614,190 @@ fn feedback(args: &Args) -> Result<u8> {
     }
 }
 
+fn run_review(args: &Args) -> Result<()> {
+    if args.positional.len() > 1 {
+        return Err(
+            "Usage: review-desk review [PATH] [--base REV] [--title TEXT] [--port N] [--no-open] [--db PATH]"
+                .into(),
+        );
+    }
+    let repo_path = args.positional.first().map_or(".", String::as_str);
+    let port = parse_port(args.one("--port")?)?;
+    let db = match args.one("--db")? {
+        Some(path) => PathBuf::from(path),
+        None => default_path()?,
+    };
+    let base = args.one("--base")?;
+    let title = args.one("--title")?;
+    let mut store = Store::open(&db)?;
+    let result = instant::capture_or_reuse(
+        &mut store,
+        &instant::Options {
+            path: Path::new(repo_path),
+            base,
+            title,
+        },
+    )?;
+    drop(store);
+
+    let file_word = if result.files == 1 { "file" } else { "files" };
+    match result.action {
+        instant::Action::Created => println!(
+            "Captured review #{} ({} · {} {file_word}) from {}",
+            result.id,
+            result.title,
+            result.files,
+            result.root.display()
+        ),
+        instant::Action::Reused => println!(
+            "Opening existing review #{} ({} · round {} · {} {file_word}, unchanged)",
+            result.id, result.title, result.round, result.files
+        ),
+        instant::Action::Updated => println!(
+            "Updated review #{} ({} · round {} · {} {file_word}) from {}",
+            result.id,
+            result.title,
+            result.round,
+            result.files,
+            result.root.display()
+        ),
+    }
+
+    let server = web_server::RunningServer::start(web_server::Config {
+        db,
+        port,
+        default_repo: Some(result.root),
+        default_base: base.map(str::to_owned),
+        initial_review_id: Some(result.id),
+    })?;
+    let url = server.auth_url();
+    println!("Review Desk UI listening on {}", server.base_url());
+    println!("Open: {url}");
+    println!(
+        "Export comments anytime: review-desk prompt {} --copy",
+        result.id
+    );
+    println!("Press Ctrl-C to stop.");
+    let _ = std::io::stdout().flush();
+    if !args.has("--no-open") {
+        web_server::open_browser(&url);
+    }
+    server.wait();
+    Ok(())
+}
+
+fn run_prompt(args: &Args) -> Result<()> {
+    let id = args.id_only("prompt ID [--round N] [--copy]")?;
+    let round_num = number("--round", args.one("--round")?)?;
+    let db = match args.one("--db")? {
+        Some(path) => PathBuf::from(path),
+        None => default_path()?,
+    };
+    let store = Store::open(&db)?;
+    let review = store.review(id)?;
+    let round = store.round_stored(id, round_num)?;
+    let rendered = feedback::prompt(&review, &round);
+    if args.has("--copy") {
+        copy_to_clipboard(&rendered)?;
+        let count = round.comments.len();
+        eprintln!(
+            "Copied review #{id} prompt ({count} {}) to clipboard.",
+            if count == 1 { "comment" } else { "comments" }
+        );
+    }
+    print!("{rendered}");
+    Ok(())
+}
+
+fn copy_to_clipboard(text: &str) -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
+
+    #[cfg(target_os = "windows")]
+    let candidates: &[(&str, &[&str])] = &[("clip", &[])];
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let wayland = env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let candidates: &[(&str, &[&str])] = if wayland {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    } else {
+        &[
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+            ("wl-copy", &[]),
+        ]
+    };
+
+    let mut found_any = false;
+    let mut last_error: Option<String> = None;
+
+    for (program, args) in candidates {
+        match Command::new(program)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                found_any = true;
+                let write_res = if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(text.as_bytes())
+                } else {
+                    Ok(())
+                };
+                let wait_res = child.wait();
+                match (write_res, wait_res) {
+                    (Ok(()), Ok(status)) if status.success() => return Ok(()),
+                    (Err(error), _) => last_error = Some(format!("{program}: {error}")),
+                    (_, Ok(status)) => {
+                        last_error = Some(format!("{program} exited with {status}"));
+                    }
+                    (_, Err(error)) => last_error = Some(format!("{program}: {error}")),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                found_any = true;
+                last_error = Some(format!("{program}: {error}"));
+            }
+        }
+    }
+
+    let tried = candidates
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !found_any {
+        return Err(format!(
+            "Could not copy to clipboard: no clipboard utility found (tried {tried}). Pipe output instead, e.g. `review-desk prompt <id> | pbcopy`."
+        )
+        .into());
+    }
+    Err(format!(
+        "Could not copy to clipboard (tried {tried}; {}). Pipe output directly if running without a display session.",
+        last_error.unwrap_or_else(|| "command failed".to_owned())
+    )
+    .into())
+}
+
+fn parse_port(raw: Option<&str>) -> Result<u16> {
+    match raw {
+        Some(raw) => raw
+            .parse::<u16>()
+            .map_err(|_| format!("--port expects a port number (0-65535), got {raw:?}").into()),
+        None => Ok(0),
+    }
+}
+
 fn run_ui(args: &Args) -> Result<()> {
     if !args.positional.is_empty() {
         return Err(
@@ -609,12 +805,7 @@ fn run_ui(args: &Args) -> Result<()> {
                 .into(),
         );
     }
-    let port = match args.one("--port")? {
-        Some(raw) => raw
-            .parse::<u16>()
-            .map_err(|_| format!("--port expects a port number (0-65535), got {raw:?}"))?,
-        None => 0,
-    };
+    let port = parse_port(args.one("--port")?)?;
     let db = match args.one("--db")? {
         Some(path) => PathBuf::from(path),
         None => default_path()?,
@@ -625,37 +816,34 @@ fn run_ui(args: &Args) -> Result<()> {
     let mut initial_review_id: Option<i64> = None;
 
     if let Some(repo_arg) = explicit_repo {
-        let root = snapshot::repository_root(Path::new(repo_arg))?;
+        let root = instant::resolve_repo_root(Path::new(repo_arg))?;
         default_repo = Some(root.clone());
         let resolved_base = snapshot::resolve_base(&root, base.as_deref())?;
         let captured = snapshot::capture(&root, &resolved_base)?;
         if !captured.files.is_empty() {
-            let repo_name = root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("repository");
-            let title = match &captured.branch {
-                Some(branch) => format!("Local review · {branch}"),
-                None => format!("Local review · {repo_name}"),
-            };
-            let id = Store::open(&db)?.create_review(
-                &NewReview {
-                    title: &title,
-                    request: None,
-                    look_for: &[],
-                    agent: Some("local"),
-                    summary: Some("Captured directly from the local working tree."),
-                    session: None,
-                },
-                &captured,
-            )?;
-            initial_review_id = Some(id);
-            println!(
-                "Captured review #{id} ({} file{}) from {}",
-                captured.files.len(),
-                if captured.files.len() == 1 { "" } else { "s" },
-                root.display()
-            );
+            let mut store = Store::open(&db)?;
+            let result = instant::store_or_reuse(&mut store, &root, captured, None)?;
+            initial_review_id = Some(result.id);
+            let file_word = if result.files == 1 { "file" } else { "files" };
+            match result.action {
+                instant::Action::Created => println!(
+                    "Captured review #{} ({} {file_word}) from {}",
+                    result.id,
+                    result.files,
+                    root.display()
+                ),
+                instant::Action::Reused => println!(
+                    "Opening existing review #{} (round {} · {} {file_word}, unchanged)",
+                    result.id, result.round, result.files
+                ),
+                instant::Action::Updated => println!(
+                    "Updated review #{} (round {} · {} {file_word}) from {}",
+                    result.id,
+                    result.round,
+                    result.files,
+                    root.display()
+                ),
+            }
         } else {
             println!(
                 "Working tree in {} matches {}. Opening Review Desk inbox.",

@@ -198,6 +198,22 @@ pub fn render(review: &Review, round: &Round) -> String {
     out
 }
 
+/// Agent-ready Markdown prompt for pasting comments straight into any coding
+/// agent (Claude Code, Cursor, Codex, OpenCode, Gemini CLI, web chat), whether
+/// or not a formal verdict has been submitted yet.
+///
+/// Reuses [`render_comments_markdown`] (and [`extract_suggestions`]) and adds
+/// an explicit closing instruction for the receiving agent.
+pub fn prompt(review: &Review, round: &Round) -> String {
+    let mut out = render_comments_markdown(review, round);
+    if !round.comments.is_empty() {
+        out.push_str(
+            "\n---\nPlease address each item above carefully and keep unrelated code unchanged.\n",
+        );
+    }
+    out
+}
+
 /// The same decision as structured data.
 pub fn json(review: &Review, round: &Round) -> Value {
     let comments: Vec<Value> = visible(review, round)
@@ -241,14 +257,15 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// General notes first, then comments in file order and line order.
+/// General notes first, then comments grouped by file in file order and line order.
 fn ordered(round: &Round) -> Vec<&Comment> {
-    let position = |comment: &Comment| {
-        comment
-            .path
-            .as_ref()
-            .and_then(|path| round.files.iter().position(|f| &f.file.path == path))
-            .map_or(0, |index| index + 1)
+    let position = |comment: &Comment| match comment.path.as_deref() {
+        None => 0,
+        Some(path) => round
+            .files
+            .iter()
+            .position(|f| f.file.path == path)
+            .map_or(round.files.len() + 1, |index| index + 1),
     };
     let mut comments: Vec<&Comment> = round.comments.iter().collect();
     comments.sort_by_key(|c| {

@@ -19,6 +19,7 @@ import {
   mergeSyntaxAndIntraline,
   parseCommentBody,
   parsePatch,
+  parseReviewIdFromLocation,
   sideCellTarget,
   sideCellTooltip,
   toSideBySide,
@@ -387,20 +388,38 @@ test("formatFeedbackPrompt builds agent-ready Markdown with ordered comments and
     reviewTitle: "Keep drafts when switching rooms",
     repoRoot: "/repo/sideband",
     branch: "feat/drafts",
+    base: "abcdef1234567890",
     roundNumber: 2,
     request: "Don't lose drafts when switching rooms.",
     files: [
       { path: "src/rooms.ts", after: "line 1\nline 2\nconst x = take() as string;\nline 4\nline 5\n" },
+      { path: "src/tilde.ts", after: "const sep = \"~~~\";\nconst ok = true;\n" },
     ],
     comments: [
-      { id: 2, path: "src/rooms.ts", line: 3, side: "new", body: "Remove the cast." },
+      { id: 3, path: "src/tilde.ts", line: 2, side: "new", body: "Keep it simple." },
+      { id: 2, path: "src/rooms.ts", line: 3, side: "new", body: "Remove the cast.\n```suggestion\nconst x = take();\n```" },
       { id: 1, body: "Add a regression test." },
     ],
   });
   assert.ok(md.includes("# Review Feedback · #4 Keep drafts when switching rooms"));
+  assert.ok(md.includes("Repository: /repo/sideband · Branch: feat/drafts · Round: 2 · Base: abcdef1"));
   assert.ok(md.includes("## 1. General"));
   assert.ok(md.includes("## 2. src/rooms.ts:3"));
   assert.ok(md.includes("> 3 | const x = take() as string;"));
   assert.ok(md.includes("Remove the cast."));
+  assert.ok(md.includes("```suggestion\nconst x = take();\n```"));
+  assert.ok(md.includes("Note: fenced `suggestion` blocks contain concrete replacement code for the referenced lines."));
+  assert.ok(md.includes("~~~~\n  1 | const sep = \"~~~\";\n> 2 | const ok = true;\n~~~~"));
+  assert.ok(md.includes("Please address each item above carefully and keep unrelated code unchanged."));
   assert.ok(md.indexOf("## 1. General") < md.indexOf("## 2. src/rooms.ts:3"));
+  assert.ok(md.indexOf("## 2. src/rooms.ts:3") < md.indexOf("## 3. src/tilde.ts:2"));
+});
+
+test("parseReviewIdFromLocation reads positive review IDs from hash and query strings", () => {
+  assert.equal(parseReviewIdFromLocation({ hash: "#review=12", search: "" }), 12);
+  assert.equal(parseReviewIdFromLocation({ hash: "#tab=files&review=7", search: "?review=3" }), 7);
+  assert.equal(parseReviewIdFromLocation({ hash: "", search: "?review=9" }), 9);
+  assert.equal(parseReviewIdFromLocation({ hash: "#review=0", search: "?review=-2" }), undefined);
+  assert.equal(parseReviewIdFromLocation({ hash: "#review=abc", search: "" }), undefined);
+  assert.equal(parseReviewIdFromLocation(undefined), undefined);
 });
