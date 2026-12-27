@@ -451,7 +451,12 @@ fn cli_review_and_open_launch_pre_focused_ui_reuse_append_and_support_base() {
         assert_eq!(ctx.json()["ok"]["initial_review_id"], json!(1));
         assert_eq!(
             ctx.json()["ok"]["default_repo"],
-            json!(repo.0.canonicalize().unwrap().display().to_string())
+            json!(
+                review_desk::snapshot::repository_root(&repo.0)
+                    .unwrap()
+                    .display()
+                    .to_string()
+            )
         );
     }
 
@@ -758,24 +763,28 @@ fn cli_prompt_copy_reports_missing_clipboard_and_copies_when_available() {
         "Drop unused binding.",
     ]);
 
-    // 1. Missing clipboard utilities on PATH fails cleanly with helpful error and empty stdout.
-    let empty_bin = repo.0.join(".git/empty-bin");
-    fs::create_dir(&empty_bin).unwrap();
-    let missing = Command::new(env!("CARGO_BIN_EXE_review-desk"))
-        .args(["prompt", "1", "--copy"])
-        .current_dir(&desk.cwd)
-        .env("REVIEW_DESK_DB", &desk.db)
-        .env("PATH", &empty_bin)
-        .env_remove("WAYLAND_DISPLAY")
-        .output()
-        .unwrap();
-    assert!(!missing.status.success());
-    assert!(missing.stdout.is_empty());
-    let missing_err = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        missing_err.contains("no clipboard utility found"),
-        "{missing_err}"
-    );
+    // 1. On Unix, missing clipboard utilities on PATH fail cleanly with a helpful error and empty
+    //    stdout. (On Windows, `clip.exe` lives in System32 and is resolved even with an empty PATH.)
+    #[cfg(unix)]
+    {
+        let empty_bin = repo.0.join(".git/empty-bin");
+        fs::create_dir(&empty_bin).unwrap();
+        let missing = Command::new(env!("CARGO_BIN_EXE_review-desk"))
+            .args(["prompt", "1", "--copy"])
+            .current_dir(&desk.cwd)
+            .env("REVIEW_DESK_DB", &desk.db)
+            .env("PATH", &empty_bin)
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .unwrap();
+        assert!(!missing.status.success());
+        assert!(missing.stdout.is_empty());
+        let missing_err = String::from_utf8_lossy(&missing.stderr);
+        assert!(
+            missing_err.contains("no clipboard utility found"),
+            "{missing_err}"
+        );
+    }
 
     // 2. On Unix, a mock clipboard binary captures exact prompt text and confirms on stderr.
     #[cfg(unix)]
@@ -832,6 +841,39 @@ fn cli_prompt_copy_reports_missing_clipboard_and_copies_when_available() {
             .output()
             .unwrap();
         assert!(copied_two.status.success());
+        let stderr_two = String::from_utf8(copied_two.stderr).unwrap();
+        assert!(
+            stderr_two.contains("Copied review #1 prompt (2 comments) to clipboard."),
+            "{stderr_two}"
+        );
+    }
+
+    // 3. On Windows, `clip.exe` is built into System32, so verify `--copy` succeeds end-to-end
+    //    and reports the clipboard confirmation on stderr.
+    #[cfg(windows)]
+    {
+        let copied = desk.run(&["prompt", "1", "--copy"]);
+        assert!(
+            copied.status.success(),
+            "prompt --copy failed: {}",
+            String::from_utf8_lossy(&copied.stderr)
+        );
+        let stdout = String::from_utf8(copied.stdout).unwrap();
+        let stderr = String::from_utf8(copied.stderr).unwrap();
+        assert!(stdout.contains("Drop unused binding."), "{stdout}");
+        assert!(
+            stderr.contains("Copied review #1 prompt (1 comment) to clipboard."),
+            "{stderr}"
+        );
+
+        // Add a second comment and verify pluralization.
+        desk.ok(&["comment", "1", "Also check formatting."]);
+        let copied_two = desk.run(&["prompt", "1", "--copy"]);
+        assert!(
+            copied_two.status.success(),
+            "prompt --copy failed: {}",
+            String::from_utf8_lossy(&copied_two.stderr)
+        );
         let stderr_two = String::from_utf8(copied_two.stderr).unwrap();
         assert!(
             stderr_two.contains("Copied review #1 prompt (2 comments) to clipboard."),
