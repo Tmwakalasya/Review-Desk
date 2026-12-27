@@ -1,16 +1,17 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#060505">
   <script>
     try {
       const saved = localStorage.getItem("rd-theme");
       if (saved === "light" || saved === "dark") {
+        document.documentElement.dataset.theme = saved;
         document.querySelector('meta[name="color-scheme"]').content = saved;
-        document.querySelector('meta[name="theme-color"]').content = saved === "dark" ? "#08090a" : "#ffffff";
+        document.querySelector('meta[name="theme-color"]').content = saved === "light" ? "#fdfcfb" : "#060505";
       }
     } catch {}
   </script>
@@ -31,7 +32,7 @@
       max-inline-size: 460px;
       padding: 40px 32px;
       border: 1px solid var(--rule-strong);
-      border-radius: 12px;
+      border-radius: 10px;
       overflow: clip;
       background: var(--surface);
       box-shadow: var(--stage-shadow);
