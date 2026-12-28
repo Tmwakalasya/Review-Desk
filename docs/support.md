@@ -31,8 +31,8 @@ database or backup to a public issue.
 
 For platform-specific preview prerequisites and known gaps, see
 [docs/windows.md](windows.md), [docs/linux.md](linux.md), and the
-[v0.9.0 release notes](releases/v0.9.0.md).
+[v0.10.0 release notes](releases/v0.10.0.md).
 
-Support cannot confirm behavior not covered by the v0.9.0 source (or signed
-v0.8.0 macOS release) and release metadata. In particular, automatic update
-checks and crash-report submission by shipped binaries are **UNVERIFIED**.
+Support cannot confirm behavior not covered by the v0.10.0 source and release
+metadata. In particular, automatic update checks and crash-report submission by
+shipped binaries are **UNVERIFIED**.

@@ -45,7 +45,7 @@
         "url": "https://review-desk.io/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS 15+, Windows 10/11, Linux (Ubuntu 24.04), WSL",
-        "softwareVersion": "0.9.0",
+        "softwareVersion": "0.10.0",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
         "offers": {
@@ -108,7 +108,7 @@
             "name": "What does it cost, and what platforms are supported?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "The Rust core, local browser UI, CLI, desktop apps, and MCP server are free and open source under the MIT license. The signed, notarized macOS release (currently v0.8.0) supports macOS 15 or later on Apple silicon. Windows 10/11 x64 and Ubuntu 24.04 x64 have unsigned v0.9.0 preview installers on GitHub Releases, and review-desk ui works on macOS, Linux, Windows, WSL, and SSH when built from source."
+              "text": "The Rust core, local browser UI, CLI, desktop apps, and MCP server are free and open source under the MIT license. Review Desk v0.10.0 ships a signed, notarized macOS 15+ Apple silicon app, unsigned Windows 10/11 x64 and Ubuntu 24.04 x64 desktop previews, and prebuilt multi-arch CLI binaries (with embedded review-desk ui) for macOS, Linux, Windows, WSL, and SSH."
             }
           }
         ]
@@ -166,7 +166,7 @@
             <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
           </svg>
         </a>
-        <a class="btn btn-primary btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip" data-os-download="compact">
+        <a class="btn btn-primary btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip" data-os-download="compact">
           <span class="label-full" data-os-label>Download for Mac</span>
           <span class="label-short">Download</span>
           <svg class="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -182,9 +182,9 @@
     <section id="top" class="hero">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="shell hero-copy">
-        <a class="announcement" href="#capabilities">
+        <a class="announcement" href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0">
           <span class="announce-dot" aria-hidden="true"></span>
-          <span>New on main · Instant review-desk review, local browser UI &amp; 5-agent setup</span>
+          <span>v0.10.0 is live · Instant review-desk review, local browser UI &amp; 5-agent setup</span>
           <span class="announce-arrow" aria-hidden="true">→</span>
         </a>
 
@@ -195,8 +195,8 @@
         </p>
 
         <div class="hero-actions">
-          <a class="btn btn-primary btn-lg" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip" data-os-download="full">
-            <span data-os-label>Download for Mac (v0.8.0)</span>
+          <a class="btn btn-primary btn-lg" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip" data-os-download="full">
+            <span data-os-label>Download for Mac (v0.10.0)</span>
             <svg class="btn-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 2.5v8.2M4.5 7.7 8 11.2l3.5-3.5M3 13.5h10"/>
             </svg>
@@ -211,10 +211,10 @@
           </a>
         </div>
 
-        <div class="hero-cmd-strip" aria-label="Quick Homebrew install command">
+        <div class="hero-cmd-strip" aria-label="Quick install command">
           <span class="hero-cmd-prompt" aria-hidden="true">$</span>
-          <code>brew install --cask tmwakalasya/tap/review-desk</code>
-          <button type="button" class="btn-micro" data-copy-inline="brew install --cask tmwakalasya/tap/review-desk">Copy</button>
+          <code data-os-cmd>brew install --cask tmwakalasya/tap/review-desk</code>
+          <button type="button" class="btn-micro" data-copy-inline="brew install --cask tmwakalasya/tap/review-desk" data-os-copy>Copy</button>
         </div>
 
         <ul class="hero-meta" aria-label="Key specifications">
@@ -525,7 +525,7 @@
     <section id="capabilities" class="section bento-section" aria-labelledby="bento-heading">
       <div class="shell">
         <div class="section-head">
-          <p class="eyebrow">Shipped on main · Local browser UI, 5 coding agents &amp; human boundary</p>
+          <p class="eyebrow">v0.10.0 · Local browser UI, 5 coding agents &amp; human boundary</p>
           <h2 id="bento-heading">Precision controls for agent-written&nbsp;code.</h2>
           <p class="section-sub">
             One zero-dependency Rust binary with an embedded browser UI, auto-detected setup for five major coding agents, and strict human-only verdicts backed by local SQLite.
@@ -981,7 +981,7 @@ until exit status 0 (approved).</span>
           <p class="eyebrow">Setup &amp; install</p>
           <h2>Start reviewing in under a&nbsp;minute.</h2>
           <p class="section-sub">
-            Install the desktop app or build the single-binary CLI from source to run <code>review-desk ui</code> anywhere. Every installation shares one local SQLite database and previews every change to your agent instructions or MCP config before writing.
+            Install the desktop app or grab the prebuilt single-binary CLI to run <code>review-desk review</code> and <code>review-desk ui</code> anywhere. Every installation shares one local SQLite database and previews every change to your agent instructions or MCP config before writing.
           </p>
         </div>
 
@@ -1008,7 +1008,7 @@ until exit status 0 (approved).</span>
 
             <ol class="install-list">
               <li>
-                <strong>Install the app or CLI</strong> — macOS 15+ (Apple silicon) has a signed, notarized <a class="inline-link" href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">v0.8.0</a> app via Homebrew or direct zip. Windows 10/11 x64 and Ubuntu 24.04 x64 have unsigned <a class="inline-link" href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0">v0.9.0</a> desktop previews, or install from <code>main</code> with Cargo to use <code>review-desk ui</code> today.
+                <strong>Install the app or CLI</strong> — <a class="inline-link" href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0">v0.10.0</a> ships a signed, notarized macOS 15+ Apple silicon app via Homebrew or direct zip, unsigned Windows 10/11 x64 and Ubuntu 24.04 x64 desktop previews, and a 1-line SHA-256 verified CLI installer with embedded <code>review-desk ui</code>.
               </li>
               <li>
                 <strong>Review in 10 seconds with zero setup</strong> — Run <code>review-desk review</code> (add <code>--base main</code> for branch commits) inside any Git repo to open your diff right away, or click <strong>Review a local folder</strong> inside <code>review-desk ui</code>. Copy feedback into any agent with <kbd>c</kbd> or <code>review-desk prompt &lt;id&gt; --copy</code>.
@@ -1049,24 +1049,22 @@ until exit status 0 (approved).</span>
 
               <div role="tabpanel" id="panel-macos" aria-labelledby="tab-macos" class="tab-panel">
                 <div class="tab-panel-inner">
-                  <pre role="region" aria-label="Install Review Desk on macOS" tabindex="0"><code data-copy-source><span class="t-dim"># Install signed Mac app (v0.8.0) and symlink review-desk CLI</span>
+                  <pre role="region" aria-label="Install Review Desk on macOS" tabindex="0"><code data-copy-source><span class="t-dim"># Install signed Mac app (v0.10.0) and symlink review-desk CLI</span>
 <span class="t-prompt">$</span> brew install --cask tmwakalasya/tap/review-desk
 
-<span class="t-dim"># Or install the latest CLI + local browser UI from main</span>
-<span class="t-prompt">$</span> git clone https://github.com/Tmwakalasya/Review-Desk.git
-<span class="t-prompt">$</span> cargo install --path Review-Desk --locked
+<span class="t-dim"># Or install just the CLI + local browser UI (SHA-256 verified, arm64 &amp; Intel)</span>
+<span class="t-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/Tmwakalasya/Review-Desk/main/scripts/install.sh | sh
 <span class="t-prompt">$</span> review-desk review   <span class="t-dim"># instant diff in any Git repo (or review-desk ui)</span></code></pre>
                   <p class="tab-note">
-                    Homebrew installs the signed, notarized <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">v0.8.0</a> Mac app for Apple silicon macOS 15+ (or download the <a href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip">v0.8.0 Mac zip</a>). To use <code>review-desk ui</code>, 5-agent <code>init</code>, and the Warm Obsidian redesign on macOS before the next signed archive is tagged, install from source above.
+                    Homebrew installs the signed, notarized <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0">v0.10.0</a> Mac app for Apple silicon macOS 15+ (or download the <a href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip">v0.10.0 Mac zip</a>). The 1-line CLI installer works on both Apple silicon and Intel Macs.
                   </p>
                 </div>
               </div>
 
               <div role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" class="tab-panel" hidden="until-found">
                 <div class="tab-panel-inner">
-                  <pre role="region" aria-label="Run the local browser UI on any OS" tabindex="0"><code data-copy-source><span class="t-dim"># Install the single zero-dependency Rust binary (macOS, Linux, Windows, WSL)</span>
-<span class="t-prompt">$</span> git clone https://github.com/Tmwakalasya/Review-Desk.git
-<span class="t-prompt">$</span> cargo install --path Review-Desk --locked
+                  <pre role="region" aria-label="Run the local browser UI on any OS" tabindex="0"><code data-copy-source><span class="t-dim"># 1-line SHA-256 verified installer (macOS arm64/x64, Linux x64/arm64, WSL)</span>
+<span class="t-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/Tmwakalasya/Review-Desk/main/scripts/install.sh | sh
 
 <span class="t-dim"># Review uncommitted changes in any Git repo right away (zero config)</span>
 <span class="t-prompt">$</span> review-desk review             <span class="t-dim"># add --base main for branch commits</span>
@@ -1078,38 +1076,36 @@ until exit status 0 (approved).</span>
 <span class="t-prompt">$</span> review-desk ui
 <span class="t-prompt">$</span> review-desk init --mcp</code></pre>
                   <p class="tab-note">
-                    Works over SSH too: run <code>review-desk ui --no-open --port 49210</code> on your remote box and forward port <code>49210</code>. For tagged CLI binary releases, <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/scripts/install.sh">scripts/install.sh</a> downloads SHA-256 verified tarballs automatically once a CLI release tag is published.
+                    Works over SSH too: run <code>review-desk ui --no-open --port 49210</code> on your remote box and forward port <code>49210</code>. Inspect <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/scripts/install.sh">scripts/install.sh</a> first (or pass <code>--dry-run</code>); Windows x64 CLI zips are on <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0">v0.10.0 Releases</a>.
                   </p>
                 </div>
               </div>
 
               <div role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" class="tab-panel" hidden="until-found">
                 <div class="tab-panel-inner">
-                  <pre role="region" aria-label="Install Review Desk on Windows" tabindex="0"><code data-copy-source><span class="t-dim"># 1. Download the unsigned x64 NSIS installer from v0.9.0 Releases</span>
-<span class="t-dim">#    https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0</span>
-<span class="t-dim">#    (Review.Desk_0.9.0_x64-setup.exe · Windows 10/11 x64 &amp; WebView2)</span>
+                  <pre role="region" aria-label="Install Review Desk on Windows" tabindex="0"><code data-copy-source><span class="t-dim"># 1. Download the unsigned x64 NSIS installer or CLI zip from v0.10.0 Releases</span>
+<span class="t-dim">#    https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0</span>
+<span class="t-dim">#    (Review.Desk_0.10.0_x64-setup.exe · review-desk-cli-x86_64-pc-windows-msvc.zip)</span>
 
-<span class="t-dim"># 2. Or install the latest CLI + local browser UI (PowerShell or WSL):</span>
-<span class="t-prompt">$</span> git clone https://github.com/Tmwakalasya/Review-Desk.git
-<span class="t-prompt">$</span> cargo install --path Review-Desk --locked
-<span class="t-prompt">$</span> review-desk ui</code></pre>
+<span class="t-dim"># 2. Or in WSL, install the prebuilt CLI + local browser UI in one line:</span>
+<span class="t-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/Tmwakalasya/Review-Desk/main/scripts/install.sh | sh
+<span class="t-prompt">$</span> review-desk review   <span class="t-dim"># or review-desk ui</span></code></pre>
                   <p class="tab-note">
-                    Unsigned v0.9.0 preview desktop installer — Windows SmartScreen may warn. Reviews live in <code>%LOCALAPPDATA%\Review Desk\reviews.db</code>. See <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/windows.md">docs/windows.md</a> for Tauri source build instructions.
+                    Unsigned v0.10.0 preview desktop installer (Windows 10/11 x64 &amp; WebView2) — Windows SmartScreen may warn. Reviews live in <code>%LOCALAPPDATA%\Review Desk\reviews.db</code>. See <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/windows.md">docs/windows.md</a> for Tauri source build instructions.
                   </p>
                 </div>
               </div>
 
               <div role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" class="tab-panel" hidden="until-found">
                 <div class="tab-panel-inner">
-                  <pre role="region" aria-label="Install Review Desk on Linux" tabindex="0"><code data-copy-source><span class="t-dim"># 1. Download the unsigned Ubuntu 24.04 x64 .deb from v0.9.0 Releases:</span>
-<span class="t-prompt">$</span> sudo apt install ./Review.Desk_0.9.0_amd64.deb
+                  <pre role="region" aria-label="Install Review Desk on Linux" tabindex="0"><code data-copy-source><span class="t-dim"># 1. 1-line SHA-256 verified CLI + local browser UI (x64 &amp; arm64, headless / SSH)</span>
+<span class="t-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/Tmwakalasya/Review-Desk/main/scripts/install.sh | sh
+<span class="t-prompt">$</span> review-desk review   <span class="t-dim"># or review-desk ui --no-open over SSH</span>
 
-<span class="t-dim"># 2. Or build the latest CLI + local browser UI (works headless / over SSH):</span>
-<span class="t-prompt">$</span> git clone https://github.com/Tmwakalasya/Review-Desk.git
-<span class="t-prompt">$</span> cargo install --path Review-Desk --locked
-<span class="t-prompt">$</span> review-desk ui --no-open</code></pre>
+<span class="t-dim"># 2. Or install the unsigned Ubuntu 24.04 x64 desktop .deb from v0.10.0 Releases:</span>
+<span class="t-prompt">$</span> sudo apt install ./Review.Desk_0.10.0_amd64.deb</code></pre>
                   <p class="tab-note">
-                    Unsigned v0.9.0 preview <code>.deb</code> for Ubuntu 24.04 x64 (see <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/linux.md">docs/linux.md</a>). Reviews live in <code>~/.local/share/review-desk/reviews.db</code> (or <code>REVIEW_DESK_DB</code>).
+                    Unsigned v0.10.0 preview <code>.deb</code> for Ubuntu 24.04 x64 (see <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/linux.md">docs/linux.md</a>). Reviews live in <code>~/.local/share/review-desk/reviews.db</code> (or <code>REVIEW_DESK_DB</code>).
                   </p>
                 </div>
               </div>
@@ -1153,20 +1149,20 @@ until exit status 0 (approved).</span>
             <div class="setup-download">
               <div>
                 <strong>Prefer a direct desktop installer?</strong>
-                <span>macOS v0.8.0 is signed &amp; notarized · Windows &amp; Ubuntu v0.9.0 are unsigned previews</span>
+                <span>macOS v0.10.0 is signed &amp; notarized · Windows &amp; Ubuntu v0.10.0 are unsigned previews</span>
               </div>
               <div class="setup-download-actions">
-                <a class="btn btn-primary btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip">
-                  <span>macOS .zip (v0.8.0)</span>
+                <a class="btn btn-primary btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip">
+                  <span>macOS .zip (v0.10.0)</span>
                   <svg class="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M8 2.5v8.2M4.5 7.7 8 11.2l3.5-3.5M3 13.5h10"/>
                   </svg>
                 </a>
-                <a class="btn btn-outline btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_x64-setup.exe">
-                  <span>Windows .exe (v0.9.0)</span>
+                <a class="btn btn-outline btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_x64-setup.exe">
+                  <span>Windows .exe (v0.10.0)</span>
                 </a>
-                <a class="btn btn-outline btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_amd64.deb">
-                  <span>Ubuntu .deb (v0.9.0)</span>
+                <a class="btn btn-outline btn-sm" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_amd64.deb">
+                  <span>Ubuntu .deb (v0.10.0)</span>
                 </a>
               </div>
             </div>
@@ -1193,7 +1189,7 @@ until exit status 0 (approved).</span>
               <circle cx="60" cy="60" r="44" stroke="currentColor" stroke-width="1" opacity="0.7"/>
               <circle cx="60" cy="60" r="32" stroke="currentColor" stroke-width="1" opacity="0.35"/>
               <text x="60" y="55" text-anchor="middle" fill="currentColor" font-family="'Geist Mono', ui-monospace, monospace" font-size="11" font-weight="600" letter-spacing="1.6">LOCAL</text>
-              <text x="60" y="70" text-anchor="middle" fill="currentColor" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" opacity="0.75" letter-spacing="1.2">MIT · 127.0.0.1</text>
+              <text x="60" y="70" text-anchor="middle" fill="currentColor" font-family="'Geist Mono', ui-monospace, monospace" font-size="9" opacity="0.75" letter-spacing="1.2">MIT · v0.10</text>
             </svg>
           </div>
         </div>
@@ -1282,7 +1278,7 @@ until exit status 0 (approved).</span>
           <details>
             <summary>What does it cost, and what platforms are supported?</summary>
             <div class="faq-body">
-              <p>The Rust core, local browser UI, CLI, desktop apps, and MCP server are free and open source under the MIT license. The signed, notarized macOS release (currently <code>v0.8.0</code>) supports macOS 15 or later on Apple silicon. Windows 10/11 x64 and Ubuntu 24.04 x64 have unsigned <code>v0.9.0</code> preview installers on GitHub Releases, and building from <code>main</code> gives you the single-binary <code>review-desk ui</code> on macOS, Linux, Windows, WSL, and SSH.</p>
+              <p>The Rust core, local browser UI, CLI, desktop apps, and MCP server are free and open source under the MIT license. Review Desk <code>v0.10.0</code> ships a signed, notarized macOS 15+ Apple silicon app, unsigned Windows 10/11 x64 and Ubuntu 24.04 x64 desktop previews, and prebuilt multi-arch CLI binaries (with embedded <code>review-desk ui</code>) for macOS, Linux, Windows, WSL, and SSH.</p>
             </div>
           </details>
         </div>
@@ -1320,8 +1316,8 @@ until exit status 0 (approved).</span>
         <h2 id="closing-heading">Review before you&nbsp;ship.</h2>
         <p class="closing-sub">Try Review Desk on your next coding agent task—via local browser UI, desktop app, or CLI.</p>
         <div class="closing-actions">
-          <a class="btn btn-primary btn-lg" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip" data-os-download="full">
-            <span data-os-label>Download for Mac (v0.8.0)</span>
+          <a class="btn btn-primary btn-lg" href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip" data-os-download="full">
+            <span data-os-label>Download for Mac (v0.10.0)</span>
             <svg class="btn-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 2.5v8.2M4.5 7.7 8 11.2l3.5-3.5M3 13.5h10"/>
             </svg>
@@ -1355,8 +1351,8 @@ until exit status 0 (approved).</span>
       <nav aria-label="Product">
         <h3>Product</h3>
         <ul>
-          <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">Download for Mac (v0.8.0)</a></li>
-          <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0">Windows &amp; Linux previews (v0.9.0)</a></li>
+          <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip">Download for Mac (v0.10.0)</a></li>
+          <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0">Windows, Linux &amp; CLI (v0.10.0)</a></li>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk/releases">All releases</a></li>
           <li><a href="#setup">Install &amp; review-desk ui</a></li>
           <li><a href="#capabilities">Capabilities</a></li>
