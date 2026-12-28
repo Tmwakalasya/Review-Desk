@@ -76,25 +76,29 @@
     });
   });
 
-  // OS-aware primary download CTAs: macOS stays on signed v0.8.0 (v0.9.0 has no Mac zip);
-  // Windows and Linux point to their v0.9.0 unsigned preview installers.
+  // OS-aware primary download CTAs pointing to live v0.10.0 release assets:
+  // macOS is signed & notarized; Windows and Linux are unsigned Tauri 2 previews.
+  const CLI_INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/Tmwakalasya/Review-Desk/main/scripts/install.sh | sh';
   const PLATFORM_DOWNLOADS = {
     macos: {
-      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip',
+      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip',
       compactLabel: 'Download for Mac',
-      fullLabel: 'Download for Mac (v0.8.0)',
+      fullLabel: 'Download for Mac (v0.10.0)',
+      quickCmd: 'brew install --cask tmwakalasya/tap/review-desk',
       tabId: 'tab-macos',
     },
     windows: {
-      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_x64-setup.exe',
+      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_x64-setup.exe',
       compactLabel: 'Download for Windows',
-      fullLabel: 'Download Windows preview (v0.9.0)',
+      fullLabel: 'Download Windows preview (v0.10.0)',
+      quickCmd: CLI_INSTALL_CMD,
       tabId: 'tab-windows',
     },
     linux: {
-      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_amd64.deb',
+      href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_amd64.deb',
       compactLabel: 'Download for Linux',
-      fullLabel: 'Download Linux .deb (v0.9.0)',
+      fullLabel: 'Download Linux .deb (v0.10.0)',
+      quickCmd: CLI_INSTALL_CMD,
       tabId: 'tab-linux',
     },
   };
@@ -125,6 +129,14 @@
           : activeDownload.fullLabel;
     }
   });
+  if (activeDownload.quickCmd) {
+    document.querySelectorAll('[data-os-cmd]').forEach((el) => {
+      el.textContent = activeDownload.quickCmd;
+    });
+    document.querySelectorAll('[data-os-copy]').forEach((btn) => {
+      btn.dataset.copyInline = activeDownload.quickCmd;
+    });
+  }
 
   // Respect reduced motion
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');

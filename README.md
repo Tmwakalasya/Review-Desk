@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="https://review-desk.io/#stage-panel-demo"><strong>Try the browser demo</strong></a> ·
-  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">Download for Mac (v0.8.0)</a> ·
-  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0">Windows &amp; Linux previews (v0.9.0)</a> ·
+  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip">Download for Mac (v0.10.0)</a> ·
+  <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0">All v0.10.0 downloads</a> ·
   <a href="#install">Get started</a>
 </p>
 
@@ -32,7 +32,7 @@ pinned right above the fix.
 Everything runs locally in one SQLite database (`reviews.db`). No account, no
 cloud uploads, and no network client.
 
-## What's new in `v0.10.0` (`main`)
+## What's new in `v0.10.0`
 
 - **10-second instant repo review (`review-desk review` / `open`):** Run
   `review-desk review` in any Git repository—with zero `CLAUDE.md`, hooks, or
@@ -80,14 +80,14 @@ cloud uploads, and no network client.
 
 ## Install
 
-### 1. Local browser UI &amp; CLI (latest `main` — macOS, Linux, Windows, WSL, SSH)
+### 1. Local browser UI &amp; CLI (`v0.10.0` — macOS, Linux, Windows, WSL, SSH)
 
-Build and install the single Rust binary (which embeds the full local web UI
-and offline Geist fonts) directly from source:
+Install the prebuilt, SHA-256 verified single Rust binary (which embeds the full
+local web UI and offline Geist fonts) in one line on macOS (Apple silicon /
+Intel), Linux (x64 / arm64), or WSL:
 
 ```sh
-git clone https://github.com/Tmwakalasya/Review-Desk.git
-cargo install --path Review-Desk --locked
+curl -fsSL https://raw.githubusercontent.com/Tmwakalasya/Review-Desk/main/scripts/install.sh | sh
 
 # Review uncommitted changes in any Git repo immediately (or pass --base main)
 cd your-project && review-desk review
@@ -96,40 +96,37 @@ cd your-project && review-desk review
 review-desk ui
 ```
 
+Inspect [scripts/install.sh](scripts/install.sh) or preview with
+`sh scripts/install.sh --dry-run` (supports `--version` and `--install-dir`).
+Prebuilt `review-desk-cli-*` archives (including Windows x64 `.zip`) and
+`SHA256SUMS.txt` are on the
+[v0.10.0 release](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0),
+or build from source with `cargo install --path . --locked`.
+
 Working on a remote machine over SSH? Run `review-desk review --no-open --port 49210`
 (or `review-desk ui --no-open --port 49210`) and forward port `49210` over SSH.
 
-For tagged CLI binary releases, [scripts/install.sh](scripts/install.sh)
-downloads SHA-256 verified `review-desk-cli-*.tar.gz` archives once a CLI
-release tag is published (inspect with `sh scripts/install.sh --dry-run`).
+### 2. macOS desktop app (signed &amp; notarized `v0.10.0`)
 
-### 2. macOS desktop app (signed &amp; notarized `v0.8.0`)
-
-The signed, notarized macOS release is currently published in
-[v0.8.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0)
-(`review-desk-0.8.0-macos-arm64.zip`, requires **Apple silicon and macOS 15 or
+The signed, notarized macOS release is published in
+[v0.10.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0)
+(`review-desk-0.10.0-macos-arm64.zip`, requires **Apple silicon and macOS 15 or
 later**):
 
 ```sh
 brew install --cask tmwakalasya/tap/review-desk
 ```
 
-Or download [`review-desk-0.8.0-macos-arm64.zip`](https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip)
+Or download [`review-desk-0.10.0-macos-arm64.zip`](https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/review-desk-0.10.0-macos-arm64.zip)
 directly, unzip, and move **Review Desk.app** to **Applications**.
 
-> [!NOTE]
-> `v0.9.0` does not yet have a signed macOS archive attached. To run `main`
-> (`review-desk ui`, 5-agent `init`, cumulative interdiff, and the Warm
-> Obsidian/Warm Stone redesign) on macOS today, install the CLI above or
-> [build the Mac app from source](#contributing-and-checks) (`make app`).
-
-### 3. Windows &amp; Linux desktop previews (`v0.9.0`)
+### 3. Windows &amp; Linux desktop previews (`v0.10.0`)
 
 Unsigned Tauri 2 desktop preview installers are attached to
-[v0.9.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0):
+[v0.10.0](https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.10.0):
 
-- **Windows 10/11 x64:** [`Review.Desk_0.9.0_x64-setup.exe`](https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_x64-setup.exe) (see [docs/windows.md](docs/windows.md))
-- **Ubuntu 24.04 x64:** [`Review.Desk_0.9.0_amd64.deb`](https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.9.0/Review.Desk_0.9.0_amd64.deb) (see [docs/linux.md](docs/linux.md))
+- **Windows 10/11 x64:** [`Review.Desk_0.10.0_x64-setup.exe`](https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_x64-setup.exe) (see [docs/windows.md](docs/windows.md))
+- **Ubuntu 24.04 x64:** [`Review.Desk_0.10.0_amd64.deb`](https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_amd64.deb) (see [docs/linux.md](docs/linux.md))
 
 They share the Rust core, local SQLite database, and bundled `review-desk` CLI
 with the macOS app; graphical acceptance on Windows and Linux is still being
@@ -147,15 +144,11 @@ validated.
 | Finish the review | Switch back to **Full** diff and click **Approve** — decisions stay strictly human-only and commit/push remain yours. |
 
 > [!IMPORTANT]
-> **Check the full diff before approving.** On `main` / `v0.9.0`, the local
-> browser UI, macOS app, and Windows/Linux desktop frontend disable **Approve**
-> while the round-to-round interdiff is active — switch back to **Full** diff
-> to inspect the entire submission before approving. This guard does not verify
-> that every line was read and does not apply to CLI approval.
->
-> In the signed `v0.8.0` Mac download, **Approve** remains enabled while the
-> round comparison is showing; turn off **Only changes since round N** first so
-> earlier-round changes are not hidden.
+> **Check the full diff before approving.** In `v0.10.0`, the local browser UI,
+> macOS app, and Windows/Linux desktop frontend disable **Approve** while the
+> round-to-round interdiff is active — switch back to **Full** diff to inspect
+> the entire submission before approving. This guard does not verify that every
+> line was read and does not apply to CLI approval.
 
 <details>
 <summary>Keyboard shortcuts</summary>

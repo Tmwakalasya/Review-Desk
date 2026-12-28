@@ -1,8 +1,8 @@
 cask "review-desk" do
   arch arm: "arm64"
 
-  version "0.8.0"
-  sha256 "b077f1cb15c3b3aa1446d85ee61a6763ae683edc2a7278d08089b032891eb612"
+  version "0.10.0"
+  sha256 "bb1b33851266b9762abaac4cfae465d0cebdc7c9ba27e0be62dc17a846342ed7"
 
   url "https://github.com/Tmwakalasya/Review-Desk/releases/download/v#{version}/review-desk-#{version}-macos-#{arch}.zip"
   name "Review Desk"
