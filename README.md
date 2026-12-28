@@ -32,21 +32,28 @@ pinned right above the fix.
 Everything runs locally in one SQLite database (`reviews.db`). No account, no
 cloud uploads, and no network client.
 
-## What's new on `main`
+## What's new in `v0.10.0` (`main`)
 
+- **10-second instant repo review (`review-desk review` / `open`):** Run
+  `review-desk review` in any Git repository—with zero `CLAUDE.md`, hooks, or
+  MCP setup—to capture uncommitted edits (or branch commits via `--base main`)
+  and open them straight in your browser. Re-running reuses unchanged snapshots
+  or appends a fresh round automatically.
 - **1-command local browser UI (`review-desk ui`):** Launch the full Warm
   Obsidian / Warm Stone interface on macOS, Linux, Windows, WSL, or over SSH
   from a single zero-dependency Rust binary. Strictly bound to `127.0.0.1` with
-  a 256-bit per-session token (`HttpOnly; SameSite=Strict` cookie), Host/Origin
-  checks, and bundled offline Geist &amp; Geist Mono fonts.
+  a 256-bit per-session token (`HttpOnly; SameSite=Strict` cookie),
+  Host/Origin/Sec-Fetch-Site checks, and bundled offline Geist &amp; Geist Mono
+  fonts.
 - **Universal 5-agent setup (`review-desk init`):** Auto-detects and configures
   **Claude Code, OpenAI Codex, Cursor, OpenCode, and Gemini CLI** (`--agent
   auto|claude|codex|cursor|opencode|gemini|both|all`), updating only Review
   Desk's fenced block and keeping existing instructions and foreign MCP servers
   untouched.
-- **1-click Copy feedback prompt (`c`):** Export every line-anchored comment
-  and ```` ```suggestion ```` block as clean Markdown ready to paste into *any*
-  coding agent — no hooks or MCP required.
+- **1-click Copy feedback &amp; CLI prompt exporter (`c` / `review-desk prompt`):**
+  Export every line-anchored comment and ```` ```suggestion ```` block as clean
+  Markdown ready to paste into *any* coding agent—from the UI (`c`) or terminal
+  (`review-desk prompt <id> --copy`)—with no hooks or MCP required.
 - **Diff craft built for speed:** Word-level intraline highlights, collapsible
   directory file tree, inline ```` ```suggestion ```` mini-diffs, cumulative
   "since last reviewed" interdiff (`Since R1`), Unified/Split toggle (`u`), and
@@ -81,11 +88,16 @@ and offline Geist fonts) directly from source:
 ```sh
 git clone https://github.com/Tmwakalasya/Review-Desk.git
 cargo install --path Review-Desk --locked
+
+# Review uncommitted changes in any Git repo immediately (or pass --base main)
+cd your-project && review-desk review
+
+# Or open the full inbox in your browser
 review-desk ui
 ```
 
-Working on a remote machine over SSH? Run `review-desk ui --no-open --port 49210`
-and forward port `49210` over SSH.
+Working on a remote machine over SSH? Run `review-desk review --no-open --port 49210`
+(or `review-desk ui --no-open --port 49210`) and forward port `49210` over SSH.
 
 For tagged CLI binary releases, [scripts/install.sh](scripts/install.sh)
 downloads SHA-256 verified `review-desk-cli-*.tar.gz` archives once a CLI
@@ -127,9 +139,9 @@ validated.
 
 | When you want to… | In Review Desk |
 | --- | --- |
-| Review uncommitted changes right away | Open `review-desk ui` and click **Review a local folder** (no agent config required). |
+| Review uncommitted changes right away | Run `review-desk review` (alias `open`; add `--base main` for branch commits) in any Git repo, or click **Review a local folder** in `review-desk ui`. |
 | Leave a precise comment or code edit | Click any line (Shift-click for a range) and optionally click **± Suggestion** for an inline ```` ```suggestion ```` mini-diff. |
-| Paste feedback into *any* agent | Click **Copy feedback** (or press `c`) to copy line-anchored Markdown + suggestions. |
+| Paste feedback into *any* agent | Click **Copy feedback** (`c`) or run `review-desk prompt <id> --copy` to copy line-anchored Markdown + suggestions. |
 | Check what changed in Round 2 | Toggle **Since R1** (`i`) to isolate only changes since your last reviewed round with Round 1 comments pinned in place. |
 | Switch diff layout or search | Press `u` for Unified / Split, `/` for diff search, `v` to mark viewed, or `⌘K` for the command palette. |
 | Finish the review | Switch back to **Full** diff and click **Approve** — decisions stay strictly human-only and commit/push remain yours. |
@@ -360,7 +372,7 @@ database first; update the app and CLI together because older versions cannot
 open the upgraded file. See [database recovery](docs/recovery.md) before
 restoring a copy.
 
-[Privacy and local data](docs/privacy.md) · [Threat model](docs/threat-model.md) · [Security](SECURITY.md) · [Support](docs/support.md) · [v0.9.0 release notes](docs/releases/v0.9.0.md)
+[Privacy and local data](docs/privacy.md) · [Threat model](docs/threat-model.md) · [Security](SECURITY.md) · [Support](docs/support.md) · [v0.10.0 release notes](docs/releases/v0.10.0.md)
 
 ## Contributing and checks
 

@@ -1,8 +1,16 @@
 # Review Desk roadmap
 
-Updated December 25, 2026. See [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for what shipped in `v0.9.0` and [docs/readiness-2026-12-17.md](docs/readiness-2026-12-17.md) for baseline readiness gates.
+Updated December 28, 2026. See [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md) for what is staged for `v0.10.0`, [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for `v0.9.0`, and [docs/readiness-2026-12-17.md](docs/readiness-2026-12-17.md) for baseline readiness gates.
 
-## Shipped in v0.9.0 (`main`)
+## Ready for v0.10.0 (`main`)
+
+- Zero-config instant review (`review-desk review` / `open`) and cross-platform clipboard feedback prompt exporter (`review-desk prompt <id> --copy`).
+- Zero-install local browser UI (`review-desk ui`) embedded in the single stdlib Rust binary, bound strictly to `127.0.0.1` with 256-bit OS-CSPRNG session token, `HttpOnly; SameSite=Strict` cookie auth, and `Host`/`Origin`/`Sec-Fetch-Site` guards.
+- Factory Sessions-inspired Warm Obsidian / Warm Stone UI overhaul with offline bundled Geist & Geist Mono fonts across the local browser UI, Tauri 2 desktop app, and native macOS SwiftUI app—including word-level intraline diffs, collapsible file tree, inline `± Suggestion` mini-diffs, durable drafts, Session Round Timeline, and `⌘K` Command Palette.
+- Cumulative "since last reviewed" interdiff baseline resolution and actionable `--base <rev>` / pre-approval omitted-diff clarity on capture caps.
+- Universal 5-agent auto-detection in `review-desk init` (Claude Code, Codex, Cursor, OpenCode, Gemini CLI), SHA-256 verified POSIX installer (`scripts/install.sh`), and automated multi-arch GitHub Release CLI binaries (`cli-release.yml`).
+
+## Shipped in v0.9.0
 
 - Reconciled `dev` and `main` with full-diff approval guard on macOS and the Tauri 2 desktop frontend, atomic single-snapshot JSON exports, and draft persistence across navigation.
 - Shipped offline GitHub Actions evidence import (`review-desk evidence import-github`, RD-N08) and exact-SHA approval verification (`review-desk check-approval`, RD-N09) with no built-in network client (see [docs/github-gates.md](docs/github-gates.md)).
@@ -10,7 +18,7 @@ Updated December 25, 2026. See [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md
 
 ## Open work & remaining gates
 
-- **Signed macOS `v0.9.0` distribution** — Building and attaching a signed, notarized `v0.9.0` macOS archive remains a manual Developer ID release step; `v0.8.0` remains the current signed macOS download and Homebrew cask release.
+- **Publish `v0.10.0` tag & signed macOS distribution** — Cutting the `v0.10.0` GitHub Release triggers multi-arch CLI binaries plus unsigned Windows `.exe` and Ubuntu `.deb` previews automatically. Building and attaching a signed, notarized `v0.10.0` macOS archive (`scripts/package.sh` / `make dist`) and updating the Homebrew cask (`tmwakalasya/tap/review-desk`) remain manual Developer ID release steps; `v0.8.0` remains the currently published signed macOS download until attached.
 - **RD-N14** — Windows parity audit and fixes authorized by the founder. Frontend checks and Tauri CI compile pass; native Windows hardware acceptance and complete Mac feature parity remain open.
 - **RD-N15** — Validate Windows installer, uninstall/data preservation, and updates on x64 and ARM64. Code signing, SmartScreen reputation, and WinGet/public distribution require human ownership.
 - **Linux desktop acceptance** — Clean Ubuntu 24.04 x64 graphical Wayland and X11 acceptance remains open (CI validates build and `.deb` installation only; see [docs/linux.md](docs/linux.md)).
