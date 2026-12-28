@@ -76,7 +76,7 @@
             "name": "How does review-desk ui work locally, and is it secure?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "review-desk ui serves the full Review Desk interface directly from the single Rust binary with zero runtime dependencies. It binds strictly to 127.0.0.1, requires a 256-bit cryptographically random per-session token (set as an HttpOnly SameSite=Strict cookie), and rejects DNS rebinding and cross-origin POST requests."
+              "text": "review-desk ui (and review-desk review) serves the full Review Desk interface directly from the single Rust binary with zero runtime dependencies. It binds strictly to 127.0.0.1, requires a 256-bit cryptographically random per-session token (set as an HttpOnly SameSite=Strict cookie), and rejects DNS rebinding and cross-origin POST requests."
             }
           },
           {
@@ -84,7 +84,7 @@
             "name": "Which coding agents work with Review Desk?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "review-desk init auto-detects and configures Claude Code, OpenAI Codex, Cursor, OpenCode, and Gemini CLI while preserving existing instructions and unrelated MCP servers. You can also use 1-click Copy feedback to paste line-anchored comments and code suggestions into any agent without hooks or MCP."
+              "text": "review-desk init auto-detects and configures Claude Code, OpenAI Codex, Cursor, OpenCode, and Gemini CLI while preserving existing instructions and unrelated MCP servers. You can also run review-desk review with zero setup and copy line-anchored comments and code suggestions via Copy feedback or review-desk prompt <id> --copy to paste into any agent."
             }
           },
           {
@@ -184,14 +184,14 @@
       <div class="shell hero-copy">
         <a class="announcement" href="#capabilities">
           <span class="announce-dot" aria-hidden="true"></span>
-          <span>New on main · Local browser UI (review-desk ui), 5-agent setup &amp; suggested edits</span>
+          <span>New on main · Instant review-desk review, local browser UI &amp; 5-agent setup</span>
           <span class="announce-arrow" aria-hidden="true">→</span>
         </a>
 
         <h1>Code review for your coding&nbsp;agents.</h1>
 
         <p class="hero-lede">
-          One local-first binary for reviewing work from Claude Code, Codex, Cursor, OpenCode, and Gemini CLI before anything is pushed. Launch <code>review-desk ui</code> in your browser or desktop app, leave line-anchored comments and code suggestions, and verify round&nbsp;2 with only the fix.
+          One local-first binary for reviewing work from Claude Code, Codex, Cursor, OpenCode, and Gemini CLI before anything is pushed. Run <code>review-desk review</code> in any Git repo—or launch the desktop app—to leave line-anchored comments, suggest code edits, and verify round&nbsp;2 with only the fix.
         </p>
 
         <div class="hero-actions">
@@ -538,7 +538,7 @@
             <div class="bento-visual">
               <div class="micro-surface">
                 <div class="micro-head">
-                  <span class="micro-label">review-desk ui</span>
+                  <span class="micro-label">review-desk review / ui</span>
                   <span class="micro-pill is-accent">127.0.0.1 · 256-bit token</span>
                 </div>
                 <div class="digest-card">
@@ -563,9 +563,9 @@
               </div>
             </div>
             <div class="bento-copy">
-              <h3>1-command local browser UI</h3>
+              <h3>1-command instant review &amp; local browser UI</h3>
               <p>
-                Run <code>review-desk ui</code> from any terminal to open the full Review Desk interface locally—on macOS, Linux, Windows, WSL, or over SSH port forwarding—alongside the native signed macOS app and Tauri desktop previews.
+                Run <code>review-desk review</code> (or <code>open</code>) in any Git repo with zero config—or launch <code>review-desk ui</code>—to inspect diffs locally on macOS, Linux, Windows, WSL, or over SSH, alongside the native signed macOS app and Tauri desktop previews.
               </p>
             </div>
           </article>
@@ -610,7 +610,7 @@
             <div class="bento-copy">
               <h3>Works with every major agent</h3>
               <p>
-                <code>review-desk init</code> auto-detects installed agents and updates only Review Desk's fenced section—leaving your existing instructions and foreign MCP servers untouched. Or click <strong>Copy feedback</strong> to paste into any agent with zero config.
+                <code>review-desk init</code> auto-detects installed agents and updates only Review Desk's fenced section—leaving your existing instructions and foreign MCP servers untouched. Or export feedback via <strong>Copy feedback</strong> / <code>review-desk prompt &lt;id&gt; --copy</code> with zero config.
               </p>
             </div>
           </article>
@@ -761,7 +761,7 @@
               <path d="M16 18v2H6a2 2 0 0 1-2-2V8h2"/>
             </svg>
             <strong>Copy Feedback Prompt</strong>
-            <span>Paste into any agent, no hooks needed</span>
+            <span>review-desk prompt --copy · any agent</span>
           </li>
         </ul>
       </div>
@@ -780,7 +780,7 @@
               Click any line (or Shift-click a range), write what should change, and hit <code>± Suggestion</code> to render a <code>```suggestion</code> mini-diff right inside the thread. Comments stay private on the current round until you request changes.
             </p>
             <p>
-              Don't want hooks or MCP? Hit <strong>Copy feedback</strong> (<kbd>c</kbd>) to copy every line-anchored comment and suggested edit as a clean Markdown prompt ready to paste into any coding agent.
+              Don't want hooks or MCP? Hit <strong>Copy feedback</strong> (<kbd>c</kbd>) or run <code>review-desk prompt &lt;id&gt; --copy</code> to copy every line-anchored comment and suggested edit as a clean Markdown prompt ready to paste into any coding agent.
             </p>
           </div>
           <div class="showcase-visual">
@@ -1011,7 +1011,7 @@ until exit status 0 (approved).</span>
                 <strong>Install the app or CLI</strong> — macOS 15+ (Apple silicon) has a signed, notarized <a class="inline-link" href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">v0.8.0</a> app via Homebrew or direct zip. Windows 10/11 x64 and Ubuntu 24.04 x64 have unsigned <a class="inline-link" href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.9.0">v0.9.0</a> desktop previews, or install from <code>main</code> with Cargo to use <code>review-desk ui</code> today.
               </li>
               <li>
-                <strong>Review immediately or try the sample</strong> — Open <code>review-desk ui</code> and click <strong>Review a local folder</strong> to inspect uncommitted changes with zero agent setup, or walk through the interactive sample review.
+                <strong>Review in 10 seconds with zero setup</strong> — Run <code>review-desk review</code> (add <code>--base main</code> for branch commits) inside any Git repo to open your diff right away, or click <strong>Review a local folder</strong> inside <code>review-desk ui</code>. Copy feedback into any agent with <kbd>c</kbd> or <code>review-desk prompt &lt;id&gt; --copy</code>.
               </li>
               <li>
                 <strong>Connect your coding agents</strong> — Run <code>review-desk init --mcp</code> inside any Git repo to auto-detect Claude Code, Codex, Cursor, OpenCode, and Gemini CLI with exact previews before writing.
@@ -1055,7 +1055,7 @@ until exit status 0 (approved).</span>
 <span class="t-dim"># Or install the latest CLI + local browser UI from main</span>
 <span class="t-prompt">$</span> git clone https://github.com/Tmwakalasya/Review-Desk.git
 <span class="t-prompt">$</span> cargo install --path Review-Desk --locked
-<span class="t-prompt">$</span> review-desk ui</code></pre>
+<span class="t-prompt">$</span> review-desk review   <span class="t-dim"># instant diff in any Git repo (or review-desk ui)</span></code></pre>
                   <p class="tab-note">
                     Homebrew installs the signed, notarized <a href="https://github.com/Tmwakalasya/Review-Desk/releases/tag/v0.8.0">v0.8.0</a> Mac app for Apple silicon macOS 15+ (or download the <a href="https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.8.0/review-desk-0.8.0-macos-arm64.zip">v0.8.0 Mac zip</a>). To use <code>review-desk ui</code>, 5-agent <code>init</code>, and the Warm Obsidian redesign on macOS before the next signed archive is tagged, install from source above.
                   </p>
@@ -1068,10 +1068,14 @@ until exit status 0 (approved).</span>
 <span class="t-prompt">$</span> git clone https://github.com/Tmwakalasya/Review-Desk.git
 <span class="t-prompt">$</span> cargo install --path Review-Desk --locked
 
-<span class="t-dim"># Launch the local browser UI on 127.0.0.1 with a 256-bit session token</span>
-<span class="t-prompt">$</span> review-desk ui
+<span class="t-dim"># Review uncommitted changes in any Git repo right away (zero config)</span>
+<span class="t-prompt">$</span> review-desk review             <span class="t-dim"># add --base main for branch commits</span>
 
-<span class="t-dim"># Auto-detect and wire up your coding agents in any Git repo</span>
+<span class="t-dim"># Copy comments + code suggestions as Markdown for any coding agent</span>
+<span class="t-prompt">$</span> review-desk prompt 1 --copy
+
+<span class="t-dim"># Or open the full inbox / auto-detect and wire up your coding agents</span>
+<span class="t-prompt">$</span> review-desk ui
 <span class="t-prompt">$</span> review-desk init --mcp</code></pre>
                   <p class="tab-note">
                     Works over SSH too: run <code>review-desk ui --no-open --port 49210</code> on your remote box and forward port <code>49210</code>. For tagged CLI binary releases, <a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/scripts/install.sh">scripts/install.sh</a> downloads SHA-256 verified tarballs automatically once a CLI release tag is published.
@@ -1250,14 +1254,14 @@ until exit status 0 (approved).</span>
           <details>
             <summary>How does review-desk ui work locally, and is it secure?</summary>
             <div class="faq-body">
-              <p><code>review-desk ui</code> serves the full interface directly from the single Rust binary using only the standard library. It binds strictly to <code>127.0.0.1</code>, generates a 256-bit random per-session token (stored in an <code>HttpOnly; SameSite=Strict</code> cookie), validates <code>Host</code> and <code>Origin</code> headers against DNS rebinding and CSRF, and serves bundled offline fonts with zero third-party requests.</p>
+              <p><code>review-desk ui</code> (and <code>review-desk review</code>) serves the full interface directly from the single Rust binary using only the standard library. It binds strictly to <code>127.0.0.1</code>, generates a 256-bit random per-session token (stored in an <code>HttpOnly; SameSite=Strict</code> cookie), validates <code>Host</code>, <code>Origin</code>, and <code>Sec-Fetch-Site</code> headers against DNS rebinding and CSRF, and serves bundled offline fonts with zero third-party requests.</p>
             </div>
           </details>
 
           <details>
             <summary>Which coding agents are supported?</summary>
             <div class="faq-body">
-              <p><code>review-desk init</code> auto-detects and configures <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Cursor</strong>, <strong>OpenCode</strong>, and <strong>Gemini CLI</strong> while leaving your existing instructions and foreign MCP servers untouched. Any other agent works via CLI, MCP stdio, or the 1-click <strong>Copy feedback</strong> prompt button.</p>
+              <p><code>review-desk init</code> auto-detects and configures <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Cursor</strong>, <strong>OpenCode</strong>, and <strong>Gemini CLI</strong> while leaving your existing instructions and foreign MCP servers untouched. Any other agent works via CLI, MCP stdio, 1-click <strong>Copy feedback</strong> (<kbd>c</kbd>), or <code>review-desk prompt &lt;id&gt; --copy</code>.</p>
             </div>
           </details>
 
@@ -1365,7 +1369,7 @@ until exit status 0 (approved).</span>
         <ul>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk">GitHub</a></li>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk#readme">Documentation</a></li>
-          <li><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/releases/v0.9.0.md">v0.9.0 release notes</a></li>
+          <li><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/releases/v0.10.0.md">v0.10.0 release notes</a></li>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/docs/privacy.md">Privacy &amp; local data</a></li>
           <li><a href="https://github.com/Tmwakalasya/Review-Desk/blob/main/LICENSE">MIT License</a></li>
         </ul>
