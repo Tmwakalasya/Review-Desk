@@ -241,6 +241,57 @@ test("background refresh avoids rebuilding unchanged diff and preserves scrollTo
   assert.equal(reviewPane.scrollTop, 120);
 });
 
+test("poll refresh skips full reads when the store revision is unchanged", async () => {
+  let revision = "rev-1";
+  let revisionFails = false;
+  let listCalls = 0;
+  let detailCalls = 0;
+  const c = controller((command) => {
+    if (command === "revision") {
+      return revisionFails ? Promise.reject(new Error("unsupported")) : Promise.resolve({ revision });
+    }
+    if (command === "list_reviews") {
+      listCalls += 1;
+      return Promise.resolve([
+        { id: 1, title: "Review", repo_root: "/repo", status: "needs_review", rounds: 1, files: 1 },
+      ]);
+    }
+    if (command === "load_review") {
+      detailCalls += 1;
+      return Promise.resolve(fixture(1).review);
+    }
+    if (command === "load_round") {
+      detailCalls += 1;
+      return Promise.resolve(fixture(1).round);
+    }
+    return Promise.resolve({});
+  });
+  install(c);
+
+  // The first poll loads both the inbox and the selected review detail.
+  await c.refresh(true);
+  assert.equal(listCalls, 1);
+  assert.equal(detailCalls, 2);
+
+  // An idle poll with the same revision performs only the cheap revision check.
+  await c.refresh(true);
+  assert.equal(listCalls, 1);
+  assert.equal(detailCalls, 2);
+
+  // A changed revision triggers one full refresh.
+  revision = "rev-2";
+  await c.refresh(true);
+  assert.equal(listCalls, 2);
+  assert.equal(detailCalls, 4);
+  await c.refresh(true);
+  assert.equal(listCalls, 2);
+
+  // A failing revision probe falls back to normal polling instead of stalling.
+  revisionFails = true;
+  await c.refresh(true);
+  assert.equal(listCalls, 3);
+});
+
 test("deleteComment and toggleViewed guard against concurrent writes", async () => {
   let resolveWrite;
   const calls = [];

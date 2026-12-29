@@ -126,6 +126,7 @@ const state = {
 let readGeneration = 0;
 let backgroundReadInFlight = false;
 let writing = false;
+let lastKnownRevision;
 let lastListFingerprint = "";
 let lastRoundFingerprint = "";
 let lastRenderedView = "none";
@@ -888,11 +889,33 @@ function appendHighlightedCode(parent, value, path, segments) {
     }
     parent.append(code);
 }
-async function refresh() {
+async function readRevision() {
+    try {
+        const result = await invoke("revision");
+        return typeof result?.revision === "string" ? result.revision : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+function blocksDeskRefresh() {
+    return state.page === "setup" || state.page === "tutorial";
+}
+async function refresh(fromPoll = false) {
     if (state.loading || writing)
         return;
-    if (state.page === "setup" || state.page === "tutorial")
+    if (blocksDeskRefresh())
         return;
+    let pollRevision;
+    if (fromPoll) {
+        pollRevision = await readRevision();
+        if (pollRevision !== undefined && pollRevision === lastKnownRevision)
+            return;
+        if (state.loading || writing)
+            return;
+        if (blocksDeskRefresh())
+            return;
+    }
     saveDraft();
     state.loading = true;
     clearError();
@@ -947,6 +970,8 @@ async function refresh() {
             if (selectionCleared || wasWelcome)
                 renderDiff();
         }
+        if (pollRevision !== undefined)
+            lastKnownRevision = pollRevision;
     }
     catch (error) {
         showError(error);
@@ -2718,5 +2743,5 @@ document.addEventListener("keydown", event => {
 applyTheme();
 void bootstrap();
 setInterval(() => {
-    void refresh();
+    void refresh(true);
 }, 2000);
