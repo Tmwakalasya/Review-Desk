@@ -11,8 +11,8 @@
 //!   cookie and redirects to `/`), or via `X-Review-Desk-Token` header on `/api/*`.
 //! - Rejects DNS rebinding / unexpected `Host` headers and cross-origin `POST`
 //!   requests with `403 Forbidden`.
-//! - Dispatches all data mutations through `crate::bridge::handle`, preserving
-//!   all Review Desk store and human-only verdict invariants.
+//! - Dispatches all data operations through `crate::bridge`, preserving all
+//!   Review Desk store and human-only verdict invariants.
 
 use crate::{Result, bridge};
 use serde_json::{Value, json};
@@ -716,6 +716,10 @@ fn dispatch_command(
         })),
         "database_path" => Ok(json!(state.db.display().to_string())),
         "agent_guide" => call_bridge(&state.db, &json!({ "op": "guide" })),
+        "revision" => {
+            let db = resolve_db()?;
+            call_bridge(&db, &json!({ "op": "revision" }))
+        }
         "list_reviews" => {
             let db = resolve_db()?;
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
@@ -898,16 +902,16 @@ fn req_str<'a>(args: &'a Value, key: &str) -> std::result::Result<&'a str, ApiEr
 }
 
 fn call_bridge(db: &Path, request: &Value) -> std::result::Result<Value, ApiError> {
-    let raw = bridge::handle(db, &request.to_string());
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|error| ApiError::BadRequest(format!("Core returned invalid JSON: {error}")))?;
-    if let Some(error) = parsed.get("error").and_then(Value::as_str) {
+    let response = bridge::handle_value(db, &request.to_string());
+    if let Some(error) = response.get("error").and_then(Value::as_str) {
         return Err(ApiError::BadRequest(error.to_owned()));
     }
-    parsed
-        .get("ok")
-        .cloned()
-        .ok_or_else(|| ApiError::BadRequest("Core returned no result.".into()))
+    match response {
+        Value::Object(mut map) => map
+            .remove("ok")
+            .ok_or_else(|| ApiError::BadRequest("Core returned no result.".into())),
+        _ => Err(ApiError::BadRequest("Core returned no result.".into())),
+    }
 }
 
 fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> std::io::Result<()> {

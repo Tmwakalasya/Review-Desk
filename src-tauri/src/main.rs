@@ -55,20 +55,20 @@ impl Drop for TutorialState {
     }
 }
 
-fn error_response(response: &str) -> Result<Value, String> {
-    let response: Value = serde_json::from_str(response)
-        .map_err(|error| format!("The Review Desk core returned invalid JSON: {error}"))?;
+fn error_response(mut response: Value) -> Result<Value, String> {
     if let Some(error) = response.get("error").and_then(Value::as_str) {
         return Err(error.to_owned());
     }
-    response
-        .get("ok")
-        .cloned()
-        .ok_or_else(|| "The Review Desk core returned no result.".to_owned())
+    match response.as_object_mut() {
+        Some(map) => map
+            .remove("ok")
+            .ok_or_else(|| "The Review Desk core returned no result.".to_owned()),
+        None => Err("The Review Desk core returned no result.".to_owned()),
+    }
 }
 
 fn call_bridge(database: &Path, request: &Value) -> Result<Value, String> {
-    error_response(&bridge::handle(database, &request.to_string()))
+    error_response(bridge::handle_value(database, &request.to_string()))
 }
 
 fn create_tutorial_db() -> Result<PathBuf, String> {
@@ -156,6 +156,14 @@ async fn database_path() -> Result<String, String> {
     default_path()
         .map(|path| path.display().to_string())
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn revision(
+    tutorial: Option<bool>,
+    state: tauri::State<'_, TutorialState>,
+) -> Result<Value, String> {
+    run_for_mode(tutorial, &state, json!({ "op": "revision" })).await
 }
 
 #[tauri::command]
@@ -408,6 +416,7 @@ fn main() {
         .manage(TutorialState::new())
         .invoke_handler(tauri::generate_handler![
             database_path,
+            revision,
             list_reviews,
             load_review,
             load_round,

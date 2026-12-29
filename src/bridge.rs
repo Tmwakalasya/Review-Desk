@@ -120,11 +120,16 @@ enum Request {
 /// Answer one request against the database at `db`, as
 /// `{"ok": …}` or `{"error": "message"}`.
 pub fn handle(db: &Path, request: &str) -> String {
+    handle_value(db, request).to_string()
+}
+
+/// Like [`handle`], but returns the response value directly so in-process
+/// callers do not have to serialize and re-parse large diff payloads.
+pub fn handle_value(db: &Path, request: &str) -> Value {
     match dispatch(db, request) {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error.to_string() }),
     }
-    .to_string()
 }
 
 fn dispatch(db: &Path, request: &str) -> Result<Value> {

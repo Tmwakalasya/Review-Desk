@@ -346,6 +346,112 @@ fn local_server_supports_instant_folder_capture_review_flow_and_tutorial() {
 }
 
 #[test]
+fn local_server_revision_endpoint_tracks_changes_for_poll_gating() {
+    let repo = Repository::new_named("web-revision");
+    repo.write("app.ts", "export const limit = 10;\n");
+    repo.commit();
+    repo.write("app.ts", "export const limit = 25;\n");
+
+    let db_holder = Repository::new_named("web-revision-db");
+    let db = db_holder.0.join("reviews.db");
+    let mut server = RunningServer::start(Config {
+        db,
+        port: 0,
+        default_repo: Some(repo.0.clone()),
+        default_base: None,
+        initial_review_id: None,
+    })
+    .expect("start server");
+
+    let port = server.port();
+    let token = server.token().to_owned();
+    let api = |cmd: &str, body: Value| -> RawResponse {
+        send_http(
+            port,
+            "POST",
+            &format!("/api/{cmd}"),
+            &[
+                ("X-Review-Desk-Token", &token),
+                ("Content-Type", "application/json"),
+            ],
+            &body.to_string(),
+        )
+    };
+    let revision = || -> String {
+        let resp = api("revision", json!({}));
+        assert_eq!(resp.status, 200, "revision failed: {}", resp.body);
+        assert!(
+            resp.body.len() < 256,
+            "revision payload should stay small: {}",
+            resp.body
+        );
+        resp.json()["ok"]["revision"]
+            .as_str()
+            .expect("revision should be a string")
+            .to_owned()
+    };
+
+    let initial = revision();
+    assert_eq!(api("list_reviews", json!({ "all": true })).status, 200);
+    assert_eq!(revision(), initial);
+
+    let captured = api(
+        "capture_folder",
+        json!({ "path": repo.0.display().to_string() }),
+    );
+    assert_eq!(
+        captured.status, 200,
+        "capture_folder failed: {}",
+        captured.body
+    );
+    let review_id = captured.json()["ok"]["id"].as_i64().unwrap();
+    let after_capture = revision();
+    assert_ne!(after_capture, initial);
+
+    // Read-only detail loads, including live snapshot checks, do not move the token.
+    assert_eq!(api("load_review", json!({ "id": review_id })).status, 200);
+    assert_eq!(api("load_round", json!({ "id": review_id })).status, 200);
+    assert_eq!(revision(), after_capture);
+
+    // Human edits move the token so the next poll reloads the UI.
+    assert_eq!(
+        api(
+            "set_viewed",
+            json!({ "id": review_id, "round": 1, "path": "app.ts", "viewed": true }),
+        )
+        .status,
+        200
+    );
+    let after_viewed = revision();
+    assert_ne!(after_viewed, after_capture);
+    assert_eq!(
+        api(
+            "add_comment",
+            json!({
+                "id": review_id,
+                "round": 1,
+                "path": "app.ts",
+                "line": 1,
+                "side": "new",
+                "body": "note",
+            }),
+        )
+        .status,
+        200
+    );
+    assert_ne!(revision(), after_viewed);
+
+    // Tutorial mode resolves its own isolated database for revision polling.
+    assert_eq!(api("tutorial_start", json!({})).status, 200);
+    let tutorial_revision = api("revision", json!({ "tutorial": true }));
+    assert_eq!(tutorial_revision.status, 200);
+    assert!(tutorial_revision.json()["ok"]["revision"].is_string());
+    assert_eq!(api("tutorial_end", json!({})).status, 200);
+
+    server.shutdown();
+}
+
+#[test]
 fn local_server_redirects_auth_to_initial_review_hash_and_query_override() {
     let repo = Repository::new_named("web-initial-select");
     let db = repo.0.join(".reviews.db");
