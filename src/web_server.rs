@@ -744,10 +744,16 @@ fn dispatch_command(
         "setup_preview" => {
             let path = req_str(args, "path")?;
             let agent = req_str(args, "agent")?;
-            let cmd = args
+            let requested = args
                 .get("command")
                 .and_then(Value::as_str)
                 .unwrap_or("review-desk");
+            let current_exe = std::env::current_exe().ok();
+            let cmd = resolve_setup_command(
+                requested,
+                std::env::var_os("PATH").as_deref(),
+                current_exe.as_deref(),
+            );
             call_bridge(
                 &state.db,
                 &json!({ "op": "setup_preview", "path": path, "agent": agent, "command": cmd }),
@@ -1015,5 +1021,107 @@ fn remove_tutorial_dir(db: &Path) -> std::result::Result<(), String> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Could not remove tutorial files: {error}")),
+    }
+}
+
+fn cli_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "review-desk.exe"
+    } else {
+        "review-desk"
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_setup_command(
+    requested: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    current_exe: Option<&Path>,
+) -> String {
+    if requested != "review-desk" {
+        return requested.to_owned();
+    }
+    let bin = cli_binary_name();
+    if let Some(paths) = path_env
+        && std::env::split_paths(paths).any(|dir| is_executable_file(&dir.join(bin)))
+    {
+        return requested.to_owned();
+    }
+    if let Some(exe) = current_exe
+        && exe.file_name().and_then(|n| n.to_str()) == Some(bin)
+        && is_executable_file(exe)
+        && let Some(utf8) = exe.to_str()
+    {
+        return utf8.to_owned();
+    }
+    requested.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_setup_command_prefers_path_and_falls_back_to_cli_exe() {
+        let base = std::env::temp_dir().join(format!("rd-web-resolve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let on_path_dir = base.join("bin");
+        let isolated_dir = base.join("isolated");
+        fs::create_dir_all(&on_path_dir).unwrap();
+        fs::create_dir_all(&isolated_dir).unwrap();
+
+        let bin = cli_binary_name();
+        let on_path_bin = on_path_dir.join(bin);
+        let isolated_bin = isolated_dir.join(bin);
+        let test_runner = isolated_dir.join("web_ui-deadbeef");
+        for file in [&on_path_bin, &isolated_bin, &test_runner] {
+            fs::write(file, b"fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        // Custom explicit commands are preserved unchanged.
+        assert_eq!(
+            resolve_setup_command("/custom/review-desk", None, Some(&isolated_bin)),
+            "/custom/review-desk"
+        );
+        // When `review-desk` is already on PATH, keep the portable name.
+        assert_eq!(
+            resolve_setup_command(
+                "review-desk",
+                Some(on_path_dir.as_os_str()),
+                Some(&isolated_bin)
+            ),
+            "review-desk"
+        );
+        // When absent from PATH and running as `review-desk`, resolve to current_exe.
+        assert_eq!(
+            resolve_setup_command("review-desk", None, Some(&isolated_bin)),
+            isolated_bin.to_str().unwrap()
+        );
+        // Non-CLI binaries (such as test runners) keep `"review-desk"`.
+        assert_eq!(
+            resolve_setup_command("review-desk", None, Some(&test_runner)),
+            "review-desk"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
