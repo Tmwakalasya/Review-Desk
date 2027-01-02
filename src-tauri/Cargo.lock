@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "review-desk"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "review-desk-desktop"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "review-desk",
  "serde_json",
