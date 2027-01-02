@@ -3,6 +3,12 @@ name = "review-desk-desktop"
 version = "0.10.0"
 edition = "2024"
 
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

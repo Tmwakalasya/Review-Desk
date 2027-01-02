@@ -833,6 +833,91 @@ pub fn capture(root: &Path, base: &str) -> Result<Snapshot> {
     capture_inner(root, base, None, || {})
 }
 
+/// True when the working tree still matches a previously captured round.
+/// This is the common review path: Git reports the same changed files and each
+/// working copy still equals the stored `after` text. Any uncertainty returns
+/// `Ok(false)` so the caller can recapture and compute a fresh digest.
+pub fn working_tree_matches_round(
+    root: &Path,
+    base: &str,
+    stored_head: Option<&str>,
+    stored_branch: Option<&str>,
+    stored_files: &[&FileChange],
+) -> Result<bool> {
+    let head = optional_line(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if head.as_deref() != stored_head {
+        return Ok(false);
+    }
+    let branch = optional_line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    if branch.as_deref() != stored_branch {
+        return Ok(false);
+    }
+
+    let tracked = tracked_changes(root, base)?;
+    let untracked = untracked_files(root)?;
+    let mut entries = parse_raw(&tracked)?;
+    let unmerged = unmerged_paths(root)?;
+    for entry in &mut entries {
+        entry.conflict |= unmerged.contains(&entry.path);
+    }
+    for path in untracked
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        entries.push(Entry {
+            path: std::str::from_utf8(path)?.to_owned(),
+            previous_path: None,
+            change: Change::Added,
+            old_blob: None,
+            submodule: false,
+            conflict: false,
+            mode_change: None,
+        });
+    }
+    if entries.len() != stored_files.len() || entries.len() > MAX_FILES {
+        return Ok(false);
+    }
+
+    let mut stored_by_path = std::collections::HashMap::with_capacity(stored_files.len());
+    for file in stored_files {
+        if stored_by_path.insert(file.path.as_str(), *file).is_some() {
+            return Ok(false);
+        }
+        // Unavailable sides are compared by notice text during a full capture.
+        // Fall back rather than guessing from a partial stored record.
+        if file.after.is_none() && file.change != Change::Deleted {
+            return Ok(false);
+        }
+    }
+
+    for entry in &entries {
+        if entry.conflict || entry.submodule || entry.mode_change.is_some() {
+            return Ok(false);
+        }
+        let Some(file) = stored_by_path.get(entry.path.as_str()) else {
+            return Ok(false);
+        };
+        if file.change != entry.change || file.previous_path != entry.previous_path {
+            return Ok(false);
+        }
+        if entry.change == Change::Deleted {
+            if file.after.is_some() || root.join(&entry.path).exists() {
+                return Ok(false);
+            }
+            continue;
+        }
+        let working = match read_working_file(root, &entry.path, None) {
+            Ok(working) => working,
+            Err(_) => return Ok(false),
+        };
+        match (working.content, file.after.as_deref()) {
+            (Content::Text(text), Some(expected)) if text == expected => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// Capture with a caller-owned deadline. The normal CLI has no deadline; MCP
 /// uses this form so oversized or unexpectedly slow working-tree reads are
 /// rejected before a write is persisted.
@@ -1032,6 +1117,50 @@ mod tests {
             streaming.finalize_hex(),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+    }
+
+    #[test]
+    fn working_tree_match_reuses_digest_until_files_change() {
+        let root = std::env::temp_dir().join(format!(
+            "review-desk-live-match-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        git(&root, &["config", "user.name", "Review Desk Test"]);
+        git(&root, &["config", "user.email", "tests@example.invalid"]);
+        fs::write(root.join("file.txt"), "base\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "--quiet", "-m", "base"]);
+        fs::write(root.join("file.txt"), "changed\n").unwrap();
+        let snapshot = capture(&root, &resolve_base(&root, None).unwrap()).unwrap();
+        let files: Vec<&FileChange> = snapshot.files.iter().collect();
+        assert!(
+            working_tree_matches_round(
+                &root,
+                &snapshot.base,
+                snapshot.head.as_deref(),
+                snapshot.branch.as_deref(),
+                &files,
+            )
+            .unwrap()
+        );
+        fs::write(root.join("file.txt"), "changed again\n").unwrap();
+        assert!(
+            !working_tree_matches_round(
+                &root,
+                &snapshot.base,
+                snapshot.head.as_deref(),
+                snapshot.branch.as_deref(),
+                &files,
+            )
+            .unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

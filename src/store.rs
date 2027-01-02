@@ -940,7 +940,7 @@ impl Store {
             && info.verdict.is_none()
             && Path::new(&review.repo_root).exists();
         let current_snapshot_digest = if should_check_live {
-            current_snapshot_digest(&review.repo_root, &info.base)
+            current_snapshot_digest(&review.repo_root, &info, &files)
                 .ok()
                 .flatten()
         } else {
@@ -1170,7 +1170,7 @@ impl Store {
             let pre_review = load_review(&self.conn, review_id)?;
             let pre_round = round_on_screen(&pre_review, round)?;
             undecided(review_id, pre_round)?;
-            let current = current_snapshot_digest(&pre_review.repo_root, &pre_round.base)?;
+            let current = live_snapshot_digest(&pre_review.repo_root, &pre_round.base)?;
             if let (Some(expected), Some(current)) =
                 (pre_round.snapshot_digest.as_deref(), current.as_deref())
                 && expected != current
@@ -1655,12 +1655,38 @@ fn backfill_snapshot_digests(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn current_snapshot_digest(root: &str, base: &str) -> Result<Option<String>> {
+fn live_snapshot_digest(root: &str, base: &str) -> Result<Option<String>> {
     let path = Path::new(root);
     if !path.exists() {
         return Ok(None);
     }
     Ok(Some(snapshot::capture(path, base)?.digest()?))
+}
+
+fn current_snapshot_digest(
+    root: &str,
+    info: &RoundInfo,
+    files: &[RoundFile],
+) -> Result<Option<String>> {
+    let path = Path::new(root);
+    if !path.exists() {
+        return Ok(None);
+    }
+    if let Some(digest) = info.snapshot_digest.as_deref() {
+        let stored: Vec<&FileChange> = files.iter().map(|file| &file.file).collect();
+        if snapshot::working_tree_matches_round(
+            path,
+            &info.base,
+            info.head.as_deref(),
+            info.branch.as_deref(),
+            &stored,
+        )
+        .unwrap_or(false)
+        {
+            return Ok(Some(digest.to_owned()));
+        }
+    }
+    live_snapshot_digest(root, &info.base)
 }
 
 fn load_review(conn: &Connection, id: i64) -> Result<Review> {
