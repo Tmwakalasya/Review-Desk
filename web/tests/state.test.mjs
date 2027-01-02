@@ -268,28 +268,37 @@ test("poll refresh skips full reads when the store revision is unchanged", async
   });
   install(c);
 
-  // The first poll loads both the inbox and the selected review detail.
+  // A normal refresh records the current revision so the next idle poll can skip.
+  await c.refresh();
+  assert.equal(listCalls, 1);
+  assert.equal(detailCalls, 2);
   await c.refresh(true);
   assert.equal(listCalls, 1);
   assert.equal(detailCalls, 2);
 
+  // The first poll loads both the inbox and the selected review detail.
+  revision = "rev-1b";
+  await c.refresh(true);
+  assert.equal(listCalls, 2);
+  assert.equal(detailCalls, 4);
+
   // An idle poll with the same revision performs only the cheap revision check.
   await c.refresh(true);
-  assert.equal(listCalls, 1);
-  assert.equal(detailCalls, 2);
+  assert.equal(listCalls, 2);
+  assert.equal(detailCalls, 4);
 
   // A changed revision triggers one full refresh.
   revision = "rev-2";
   await c.refresh(true);
-  assert.equal(listCalls, 2);
-  assert.equal(detailCalls, 4);
+  assert.equal(listCalls, 3);
+  assert.equal(detailCalls, 6);
   await c.refresh(true);
-  assert.equal(listCalls, 2);
+  assert.equal(listCalls, 3);
 
   // A failing revision probe falls back to normal polling instead of stalling.
   revisionFails = true;
   await c.refresh(true);
-  assert.equal(listCalls, 3);
+  assert.equal(listCalls, 4);
 });
 
 test("deleteComment and toggleViewed guard against concurrent writes", async () => {

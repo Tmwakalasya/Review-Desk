@@ -1150,6 +1150,11 @@ async function readRevision(): Promise<string | undefined> {
   }
 }
 
+async function rememberRevision(): Promise<void> {
+  const revision = await readRevision();
+  if (revision !== undefined) lastKnownRevision = revision;
+}
+
 function blocksDeskRefresh(): boolean {
   return state.page === "setup" || state.page === "tutorial";
 }
@@ -1211,6 +1216,7 @@ async function refresh(fromPoll = false): Promise<void> {
       if (selectionCleared || wasWelcome) renderDiff();
     }
     if (pollRevision !== undefined) lastKnownRevision = pollRevision;
+    else await rememberRevision();
   } catch (error) {
     showError(error);
   } finally {

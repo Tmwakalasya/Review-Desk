@@ -1,6 +1,12 @@
 # Review Desk roadmap
 
-Updated December 29, 2026. See [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md) for `v0.10.0`, [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for `v0.9.0`, and [docs/readiness-2026-12-17.md](docs/readiness-2026-12-17.md) for baseline readiness gates.
+Updated January 2, 2027. See [docs/releases/v0.10.0.md](docs/releases/v0.10.0.md) for `v0.10.0`, [docs/releases/v0.9.0.md](docs/releases/v0.9.0.md) for `v0.9.0`, and [docs/readiness-2026-12-17.md](docs/readiness-2026-12-17.md) for baseline readiness gates.
+
+## On `dev`, not yet on `main`
+
+- Post-v0.10.0 docs/Windows quick-command/CLI resolution polish, idle UI polling gated on store revision, a 25% smaller CLI release binary, and removal of unreferenced site assets.
+- Live snapshot checks reuse the stored round digest when the working tree still matches, so opening a review or marking files viewed does not recapture every file.
+- Windows/Linux Tauri desktop release builds use the same size-oriented profile as the CLI (`opt-level = "s"`, `strip`, LTO).
 
 ## Shipped in v0.10.0 (`main`)
 

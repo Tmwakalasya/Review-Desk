@@ -898,6 +898,11 @@ async function readRevision() {
         return undefined;
     }
 }
+async function rememberRevision() {
+    const revision = await readRevision();
+    if (revision !== undefined)
+        lastKnownRevision = revision;
+}
 function blocksDeskRefresh() {
     return state.page === "setup" || state.page === "tutorial";
 }
@@ -972,6 +977,8 @@ async function refresh(fromPoll = false) {
         }
         if (pollRevision !== undefined)
             lastKnownRevision = pollRevision;
+        else
+            await rememberRevision();
     }
     catch (error) {
         showError(error);
