@@ -91,7 +91,7 @@
       href: 'https://github.com/Tmwakalasya/Review-Desk/releases/download/v0.10.0/Review.Desk_0.10.0_x64-setup.exe',
       compactLabel: 'Download for Windows',
       fullLabel: 'Download Windows preview (v0.10.0)',
-      quickCmd: CLI_INSTALL_CMD,
+      quickCmd: `wsl -e sh -c "${CLI_INSTALL_CMD}"`,
       tabId: 'tab-windows',
     },
     linux: {

@@ -1,6 +1,6 @@
 [package]
 name = "review-desk"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 description = "Review the work coding agents hand you, and send feedback back to them"
 
@@ -11,6 +11,8 @@ crate-type = ["rlib", "staticlib"]
 [profile.release]
 lto = true
 codegen-units = 1
+opt-level = "s"
+strip = true
 
 [dependencies]
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
